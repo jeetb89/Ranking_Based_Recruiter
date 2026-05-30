@@ -2,4 +2,11 @@
 cache/
 __pycache__/
 *.pyc
+*.pyo
 .DS_Store
+venv/
+.venv/
+*.egg-info/
+.ipynb_checkpoints/
+outputs/
+data/
