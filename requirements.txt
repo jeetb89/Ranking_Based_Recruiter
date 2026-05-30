@@ -1,0 +1,9 @@
+openai
+anthropic
+pandas
+numpy
+scikit-learn
+pydantic
+python-dotenv
+tqdm
+jupyter
