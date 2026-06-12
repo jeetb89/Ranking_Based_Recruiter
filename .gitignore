@@ -1,12 +1,31 @@
+# Secrets & environment
 .env
-cache/
+
+# Python
 __pycache__/
 *.pyc
 *.pyo
-.DS_Store
+*.pyd
+*.egg-info/
+
+# Virtual environments
 venv/
 .venv/
-*.egg-info/
+
+# OS
+.DS_Store
+
+# Jupyter
 .ipynb_checkpoints/
+
+# Large pre-computed / cache files
+cache/
 outputs/
-data/
+
+# Hackathon dataset — too large (465MB) to commit
+data/India_runs_data_and_ai_challenge/
+# Catch any raw JSONL dumps that land in data/
+data/*.jsonl
+
+# Submission CSV lives in outputs/, not tracked here
+# (data/gold_ranking.csv and data/job_description.md ARE tracked)

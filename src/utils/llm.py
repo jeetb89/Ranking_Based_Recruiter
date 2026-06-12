@@ -58,6 +58,30 @@ def call_llm(prompt: str, model: str = "gpt-4o-mini", temperature: float = 0) ->
     return result
 
 
+def call_llm_json(prompt: str, model: str = "gpt-4o-mini", temperature: float = 0) -> dict:
+    """Like call_llm but forces JSON output and returns a parsed dict."""
+    import json
+
+    cache_key = _hash(f"json:{model}:{temperature}:{prompt}")
+    cache = _load_cache(LLM_CACHE_PATH)
+
+    if cache_key in cache:
+        return cache[cache_key]
+
+    response = _get_client().chat.completions.create(
+        model=model,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=temperature,
+        response_format={"type": "json_object"},
+    )
+    raw = response.choices[0].message.content
+    result = json.loads(raw)
+
+    cache[cache_key] = result
+    _save_cache(cache, LLM_CACHE_PATH)
+    return result
+
+
 def get_embedding(text: str, model: str = "text-embedding-3-small") -> list[float]:
     cache_key = _hash(f"{model}:{text}")
     cache = _load_cache(EMB_CACHE_PATH)
