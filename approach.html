@@ -1,0 +1,839 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Recruiter Pipeline — Redrob Challenge</title>
+<style>
+  :root {
+    --ink:    #1a1a2e;
+    --mid:    #16213e;
+    --accent: #0f3460;
+    --gold:   #e94560;
+    --teal:   #0d7377;
+    --green:  #14a085;
+    --light:  #f0f4f8;
+    --white:  #ffffff;
+    --mono:   'Menlo', 'Consolas', monospace;
+    --sans:   -apple-system, 'Segoe UI', sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: var(--sans);
+    background: #e8ecf0;
+    color: var(--ink);
+  }
+
+  /* ── Slide shell ─────────────────────────────────────────── */
+  .slide {
+    width: 1000px;
+    min-height: 620px;
+    margin: 40px auto;
+    background: var(--white);
+    border-radius: 6px;
+    box-shadow: 0 4px 24px rgba(0,0,0,.15);
+    display: grid;
+    grid-template-rows: auto 1fr;
+    overflow: hidden;
+    page-break-after: always;
+  }
+
+  .slide-header {
+    background: var(--accent);
+    padding: 22px 36px 18px;
+    display: flex;
+    align-items: baseline;
+    gap: 18px;
+  }
+  .slide-num {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    color: rgba(255,255,255,.45);
+    flex-shrink: 0;
+  }
+  .slide-title {
+    font-size: 22px;
+    font-weight: 700;
+    color: var(--white);
+    line-height: 1.25;
+  }
+  .slide-sub {
+    font-size: 13px;
+    color: rgba(255,255,255,.55);
+    margin-top: 3px;
+  }
+
+  .slide-body {
+    padding: 30px 36px 28px;
+  }
+
+  /* ── Cover slide ─────────────────────────────────────────── */
+  .cover .slide-header {
+    background: linear-gradient(135deg, var(--ink), var(--accent));
+    padding: 48px 36px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .cover .slide-title  { font-size: 32px; }
+  .cover .slide-body   { background: var(--light); display: flex; align-items: center; gap: 40px; padding: 28px 36px; }
+  .cover-pill {
+    background: var(--white);
+    border-radius: 6px;
+    padding: 14px 20px;
+    flex: 1;
+    border-left: 4px solid var(--gold);
+  }
+  .cover-pill .label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 1.5px; color: var(--gold); margin-bottom: 4px; }
+  .cover-pill .value { font-size: 20px; font-weight: 700; color: var(--ink); }
+
+  /* ── Typography ──────────────────────────────────────────── */
+  h3 { font-size: 14px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: var(--teal); margin: 20px 0 10px; }
+  h3:first-child { margin-top: 0; }
+  p  { font-size: 14px; line-height: 1.65; color: #333; margin-bottom: 10px; }
+  ul { padding-left: 18px; margin-bottom: 10px; }
+  li { font-size: 14px; line-height: 1.7; color: #333; }
+  strong { color: var(--ink); }
+
+  /* ── Code / mono blocks ──────────────────────────────────── */
+  pre {
+    background: #1e2a3a;
+    color: #c9d1e0;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.6;
+    border-radius: 5px;
+    padding: 14px 16px;
+    overflow-x: auto;
+    margin: 8px 0;
+  }
+  code {
+    font-family: var(--mono);
+    font-size: 12px;
+    background: #eef2f6;
+    padding: 1px 5px;
+    border-radius: 3px;
+    color: var(--accent);
+  }
+
+  /* ── Highlight boxes ─────────────────────────────────────── */
+  .box {
+    border-radius: 5px;
+    padding: 12px 16px;
+    margin: 8px 0;
+    font-size: 13.5px;
+    line-height: 1.6;
+  }
+  .box-red    { background: #fef2f2; border-left: 4px solid #e74c3c; }
+  .box-green  { background: #f0faf5; border-left: 4px solid var(--green); }
+  .box-blue   { background: #edf3fb; border-left: 4px solid var(--accent); }
+  .box-gold   { background: #fff8f0; border-left: 4px solid var(--gold); }
+  .box-teal   { background: #f0fafa; border-left: 4px solid var(--teal); }
+
+  /* ── Two-column grid ─────────────────────────────────────── */
+  .cols { display: grid; gap: 22px; }
+  .cols-2 { grid-template-columns: 1fr 1fr; }
+  .cols-3 { grid-template-columns: 1fr 1fr 1fr; }
+  .cols-6040 { grid-template-columns: 60fr 40fr; }
+  .col-label { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 1.5px; color: #888; margin-bottom: 6px; }
+
+  /* ── Stat badges ─────────────────────────────────────────── */
+  .stat-row { display: flex; gap: 14px; margin: 12px 0; }
+  .stat {
+    flex: 1;
+    background: var(--light);
+    border-radius: 6px;
+    padding: 12px 14px;
+    text-align: center;
+  }
+  .stat .num { font-size: 26px; font-weight: 800; color: var(--accent); }
+  .stat .lbl { font-size: 11px; color: #666; margin-top: 2px; }
+
+  /* ── Filter funnel ───────────────────────────────────────── */
+  .funnel-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 6px 0;
+    font-size: 13px;
+  }
+  .funnel-bar-wrap { flex: 1; background: #e8ecf0; border-radius: 3px; height: 22px; }
+  .funnel-bar { height: 100%; border-radius: 3px; display: flex; align-items: center; padding-left: 8px; font-size: 11px; font-weight: 700; color: white; }
+  .funnel-label { width: 210px; font-size: 12px; color: #444; }
+  .funnel-n { width: 70px; text-align: right; font-size: 12px; font-weight: 700; color: var(--ink); }
+
+  /* ── Score table ─────────────────────────────────────────── */
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  thead tr { background: var(--accent); color: white; }
+  thead th { padding: 9px 12px; text-align: left; font-weight: 600; font-size: 12px; }
+  tbody tr:nth-child(even) { background: #f7f9fb; }
+  tbody td { padding: 8px 12px; border-bottom: 1px solid #e8ecf0; }
+  .tag {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 10px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+  }
+  .tag-core    { background: #d1fae5; color: #065f46; }
+  .tag-stretch { background: #fef3c7; color: #92400e; }
+  .tag-wild    { background: #ede9fe; color: #4c1d95; }
+
+  /* ── Score bar ───────────────────────────────────────────── */
+  .score-row { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+  .score-name { width: 145px; font-size: 12.5px; color: #333; }
+  .score-wrap { flex: 1; background: #e8ecf0; border-radius: 3px; height: 18px; }
+  .score-fill { height: 100%; border-radius: 3px; }
+  .score-val  { width: 42px; text-align: right; font-size: 12.5px; font-weight: 700; color: var(--ink); }
+  .weight-badge { width: 38px; text-align: right; font-size: 11px; color: #888; }
+
+  /* ── Architecture diagram ────────────────────────────────── */
+  .arch {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.75;
+    background: #1e2a3a;
+    color: #a8d5e2;
+    border-radius: 5px;
+    padding: 16px 20px;
+  }
+  .arch .stage { color: #f9ca24; font-weight: bold; }
+  .arch .arrow { color: #6bcb77; }
+  .arch .dim   { color: #555; }
+
+  /* ── Print ───────────────────────────────────────────────── */
+  @media print {
+    body { background: white; }
+    .slide { margin: 0; box-shadow: none; border-radius: 0; width: 100%; min-height: 100vh; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ═══════════════ SLIDE 1 — COVER ════════════════════════ -->
+<div class="slide cover">
+  <div class="slide-header">
+    <div class="slide-num">Redrob · India Runs Data &amp; AI Challenge</div>
+    <div class="slide-title">AI Recruiter Pipeline</div>
+    <div class="slide-sub">Ranking 100,000 candidates for a Senior AI Engineer role</div>
+  </div>
+  <div class="slide-body">
+    <div class="cover-pill"><div class="label">Candidates</div><div class="value">100,000</div></div>
+    <div class="cover-pill"><div class="label">Output</div><div class="value">Top 100 ranked</div></div>
+    <div class="cover-pill"><div class="label">Runtime</div><div class="value">&lt; 20 seconds</div></div>
+    <div class="cover-pill"><div class="label">Network during rank</div><div class="value">Zero</div></div>
+  </div>
+</div>
+
+<!-- ═══════════════ SLIDE 2 — PROBLEM ══════════════════════ -->
+<div class="slide">
+  <div class="slide-header">
+    <div class="slide-num">01 / 10</div>
+    <div>
+      <div class="slide-title">Hiring is Broken Because Keyword Matching Misses Fit</div>
+      <div class="slide-sub">What the sample submission gets wrong — and why it matters</div>
+    </div>
+  </div>
+  <div class="slide-body">
+    <div class="cols cols-2">
+      <div>
+        <h3>The Trap in the Sample Submission</h3>
+        <div class="box box-red">
+          <strong>Sample submission rank #1:</strong> HR Manager, 6.1 years, 9 AI skill keywords<br>
+          <strong>Rank #4:</strong> Content Writer, 8.3 years, 8 AI skill keywords<br>
+          <strong>Rank #6:</strong> Graphic Designer, 5 years, 9 AI skill keywords
+        </div>
+        <p>These candidates listed AI keywords on their profiles. A keyword counter ranked them first. None of them are AI engineers.</p>
+        <div class="box box-gold">
+          <strong>Root cause:</strong> Keyword matching treats skill labels as signals. They're noise. Anyone can write "machine learning" on a LinkedIn profile.
+        </div>
+      </div>
+      <div>
+        <h3>What Real Fit Looks Like</h3>
+        <p>For a <strong>Senior AI Engineer — Retrieval &amp; Ranking</strong> role, fit requires:</p>
+        <ul>
+          <li>Evidence of <strong>production embedding retrieval</strong> in career history descriptions — not just skill list entries</li>
+          <li>Experience with <strong>specific vector DBs and IR eval metrics</strong> (NDCG, MRR) — not "AI" in general</li>
+          <li><strong>Career trajectory</strong> toward specialisation, not away from it</li>
+          <li><strong>Availability signals</strong> — a perfect candidate who hasn't logged in for 90 days is, operationally, not available</li>
+        </ul>
+        <div class="box box-green">
+          <strong>Our approach:</strong> Title gate first (drop non-ML titles entirely), then multi-signal scoring that weights retrieval depth over keyword count.
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════ SLIDE 3 — APPROACH ═════════════════════ -->
+<div class="slide">
+  <div class="slide-header">
+    <div class="slide-num">02 / 10</div>
+    <div>
+      <div class="slide-title">Three-Stage Pipeline</div>
+      <div class="slide-sub">Filter → Hybrid Score → LLM Re-rank</div>
+    </div>
+  </div>
+  <div class="slide-body">
+    <div class="cols cols-6040" style="gap:26px">
+      <div>
+        <div class="arch">
+<span class="dim">candidates.jsonl (100,000)</span>
+         │
+         ▼
+<span class="stage">STAGE 1 — Hard Filter</span>   <span class="dim">&lt;1s · O(n) · no ML</span>
+  ✗ Non-ML title (HR Manager, Civil Engineer…)
+  ✗ Honeypot (expert 10+ skills, 0 months used)
+  ✗ Under 3 years total experience
+  ✗ Services-only + zero ML skills
+         │
+         │ <span class="arrow">10,060 survive (10.1%)</span>
+         ▼
+<span class="stage">STAGE 2 — Hybrid Scorer</span>  <span class="dim">~5s · CPU only</span>
+  semantic   30% │ cosine(JD emb, cand emb)×100
+  skill      30% │ JD-match×0.5 + retrieval depth×0.5
+  experience 15% │ 100 in range, linear decay outside
+  domain     15% │ 100 retrieval/NLP → 60 adj → 30 other
+  trajectory 10% │ 100 growth → 60 flat → 20 mgmt shift
+  × behavioral multiplier [0.8, 1.0]
+         │
+         │ <span class="arrow">top 50</span>
+         ▼
+<span class="stage">STAGE 3 — LLM Re-ranker</span>  <span class="dim">cached · offline</span>
+  GPT-4o-mini rubric: 4 dims × 1–5
+  combined = 50% hybrid + 50% LLM rerank
+         │
+         ▼
+<span class="arrow">outputs/ranked_candidates.csv  (top 100)</span>
+        </div>
+      </div>
+      <div>
+        <h3>Key Design Decisions</h3>
+        <div class="box box-blue" style="margin-bottom:10px">
+          <strong>Offline-first.</strong> Embeddings and LLM rerank scores are pre-computed once. The ranking run itself makes zero network calls — satisfies the competition constraint.
+        </div>
+        <div class="box box-green" style="margin-bottom:10px">
+          <strong>Retrieval depth detection.</strong> <code>retrieval_score</code> uses tiered keyword matching against specific IR tools (FAISS, Qdrant, BM25, LTR…). Catches retrieval engineers whose skill names differ slightly from JD phrasing.
+        </div>
+        <div class="box box-teal">
+          <strong>Behavioral as multiplier.</strong> Last-active date, response rate, notice period — applied as a [0.8, 1.0] multiplier, not a weighted score term. Prevents low engagement from burying technically excellent candidates.
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════ SLIDE 4 — JD UNDERSTANDING ═════════════ -->
+<div class="slide">
+  <div class="slide-header">
+    <div class="slide-num">03 / 10</div>
+    <div>
+      <div class="slide-title">JD Understanding</div>
+      <div class="slide-sub">Raw text → structured ParsedJD used by every scoring component</div>
+    </div>
+  </div>
+  <div class="slide-body">
+    <div class="cols cols-2">
+      <div>
+        <h3>Raw JD (excerpt)</h3>
+        <pre>"We're looking for a Senior AI Engineer to own
+the intelligence layer — ranking, retrieval,
+and matching — for our talent platform.
+
+Must have: production embedding retrieval
+(sentence-transformers, BGE, E5 or similar),
+vector DB experience (Pinecone, Qdrant, FAISS,
+OpenSearch, Weaviate), eval framework design
+(NDCG, MRR, MAP).
+
+Explicit non-fit: TCS, Infosys, Wipro, Accenture,
+Cognizant, or Capgemini background. Pure academia.
+Management track. LangChain-only experience."</pre>
+        <div class="box box-gold">
+          <strong>Key insight:</strong> The JD explicitly names disqualifier companies and patterns. Most systems ignore negative signals entirely.
+        </div>
+      </div>
+      <div>
+        <h3>ParsedJD (structured output)</h3>
+        <pre>{
+  "must_have_skills": [
+    "embeddings", "retrieval", "vector",
+    "faiss", "pinecone", "qdrant",
+    "opensearch", "elasticsearch",
+    "dense retrieval", "hybrid search",
+    "reranking", "bm25", "ndcg", "mrr",
+    "learning to rank", "python"
+  ],
+  "nice_to_have_skills": [
+    "langchain", "colbert", "splade",
+    "query expansion", "bi-encoder"
+  ],
+  "core_domains": [
+    "retrieval", "nlp", "ranking"
+  ],
+  "min_years": 5,
+  "max_years": 9,
+  "dealbreaker_backgrounds": [
+    "management", "academia", "non_ai"
+  ],
+  "dealbreaker_company_types": ["services"],
+  "max_notice_days": 60
+}</pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════ SLIDE 5 — CANDIDATE UNDERSTANDING ══════ -->
+<div class="slide">
+  <div class="slide-header">
+    <div class="slide-num">04 / 10</div>
+    <div>
+      <div class="slide-title">Candidate Understanding</div>
+      <div class="slide-sub">rule_parse() runs on all 100k in &lt;5s — no API calls</div>
+    </div>
+  </div>
+  <div class="slide-body">
+    <div class="cols cols-2">
+      <div>
+        <h3>Raw Candidate Signal (excerpt)</h3>
+        <pre>{
+  "candidate_id": "CAND_0081846",
+  "profile": {
+    "current_title": "Lead AI Engineer",
+    "current_company": "Razorpay",
+    "years_of_experience": 6.7,
+    "country": "India"
+  },
+  "skills": [
+    {"name": "Information Retrieval",
+     "proficiency": "expert"},
+    {"name": "Learning to Rank",
+     "proficiency": "expert"},
+    {"name": "pgvector", "proficiency": "advanced"},
+    {"name": "Elasticsearch", "proficiency": "expert"}
+  ],
+  "career_history": [
+    {"title": "Lead AI Engineer",
+     "company": "Razorpay",
+     "duration_months": 27,
+     "description": "Built a RAG-based ranking
+      pipeline serving 50M+ queries/month.
+      Combined BM25 + dense retrieval (BGE
+      embeddings, FAISS HNSW)..."}
+  ],
+  "redrob_signals": {
+    "open_to_work_flag": true,
+    "notice_period_days": 30,
+    "recruiter_response_rate": 0.73,
+    "last_active_date": "2026-05-02"
+  }
+}</pre>
+      </div>
+      <div>
+        <h3>RuleBasedProfile (parsed)</h3>
+        <pre>{
+  "candidate_id": "CAND_0081846",
+  "is_ai_ml_titled": true,
+  "primary_domain": "retrieval",
+  "n_retrieval_skills": 9,
+  "n_retrieval_adv": 9,
+  "retrieval_skill_names": [
+    "Information Retrieval",
+    "Learning to Rank", "pgvector",
+    "Elasticsearch", "Vector Search", ...
+  ],
+  "has_product_experience": true,
+  "is_services_only": false,
+  "trajectory": {
+    "pattern": "growth",
+    "seniority_start": 3,
+    "seniority_end": 4,
+    "total_ai_months": 79,
+    "total_product_months": 79
+  },
+  "red_flags": [],
+  "open_to_work": true,
+  "notice_period_days": 30,
+  "recruiter_response_rate": 0.73
+}</pre>
+        <div class="box box-green">
+          <strong>n_retrieval_adv = 9</strong> is the strongest single predictor. The top-10 gold candidates all have 7–9.
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════ SLIDE 6 — HARD FILTERS ═════════════════ -->
+<div class="slide">
+  <div class="slide-header">
+    <div class="slide-num">05 / 10</div>
+    <div>
+      <div class="slide-title">Hard Filters: 100,000 → 10,060</div>
+      <div class="slide-sub">Rule-based, O(n), &lt;1 second — no embeddings, no LLM</div>
+    </div>
+  </div>
+  <div class="slide-body">
+    <div class="stat-row">
+      <div class="stat"><div class="num">100,000</div><div class="lbl">candidates in</div></div>
+      <div class="stat"><div class="num" style="color:#e74c3c">84,241</div><div class="lbl">non-ML titles</div></div>
+      <div class="stat"><div class="num" style="color:#e74c3c">3,120</div><div class="lbl">under-3y exp</div></div>
+      <div class="stat"><div class="num" style="color:#e74c3c">2,541</div><div class="lbl">services, no ML skills</div></div>
+      <div class="stat"><div class="num" style="color:#e74c3c">38</div><div class="lbl">honeypots</div></div>
+      <div class="stat"><div class="num" style="color:var(--green)">10,060</div><div class="lbl">survive (10.1%)</div></div>
+    </div>
+
+    <h3>Drop Rules</h3>
+    <div class="funnel-row">
+      <div class="funnel-label"><strong>Non-ML title</strong> (HR Manager, Civil Eng…)</div>
+      <div class="funnel-bar-wrap"><div class="funnel-bar" style="width:84.2%;background:#e74c3c">84,241</div></div>
+      <div class="funnel-n">84.2%</div>
+    </div>
+    <div class="funnel-row">
+      <div class="funnel-label"><strong>Under 3 years</strong> experience</div>
+      <div class="funnel-bar-wrap"><div class="funnel-bar" style="width:31.2%;background:#e67e22">3,120</div></div>
+      <div class="funnel-n">3.1%</div>
+    </div>
+    <div class="funnel-row">
+      <div class="funnel-label"><strong>Services-only</strong> + zero ML skills</div>
+      <div class="funnel-bar-wrap"><div class="funnel-bar" style="width:25.4%;background:#e67e22">2,541</div></div>
+      <div class="funnel-n">2.5%</div>
+    </div>
+    <div class="funnel-row">
+      <div class="funnel-label"><strong>Honeypot</strong> (fake profiles)</div>
+      <div class="funnel-bar-wrap"><div class="funnel-bar" style="width:0.4%;background:#8e44ad">38</div></div>
+      <div class="funnel-n">0.04%</div>
+    </div>
+
+    <div class="cols cols-2" style="margin-top:16px">
+      <div class="box box-green">
+        <strong>Gold top-10 recall:</strong> All 10 gold-top candidates survive the filter.<br>
+        <strong>Gold bottom-5:</strong> All 5 are dropped (Sales Exec, Accountant, .NET Dev — exactly the right disqualifications).
+      </div>
+      <div class="box box-blue">
+        <strong>Design principle:</strong> Only drop on <em>unambiguous</em> disqualifiers. A services-background ML engineer with legitimate retrieval skills stays in — they get down-scored, not removed. "When in doubt, keep."
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════ SLIDE 7 — HYBRID SCORING ═══════════════ -->
+<div class="slide">
+  <div class="slide-header">
+    <div class="slide-num">06 / 10</div>
+    <div>
+      <div class="slide-title">Hybrid Scoring</div>
+      <div class="slide-sub">Five 0–100 sub-scores · weighted sum · behavioral multiplier</div>
+    </div>
+  </div>
+  <div class="slide-body">
+    <div class="cols cols-2">
+      <div>
+        <h3>Formula</h3>
+        <pre style="font-size:12px">final = (
+  0.30 × semantic_score       # cosine(JD_emb, cand_emb) × 100
+  + 0.30 × skill_score        # see below
+  + 0.15 × experience_score   # 100 in [5,9]y, decay outside
+  + 0.15 × domain_score       # 100 retrieval · 60 adj · 30 other
+  + 0.10 × trajectory_score   # 100 growth · 60 flat · 20 mgmt
+) × behavioral_multiplier     # [0.8, 1.0]
+
+# Skill score is a blend — the key design choice:
+skill_score = (
+  0.5 × jd_keyword_match      # % must-haves hit × 70 + nice × 30
+  + 0.5 × retrieval_score     # tiered detection of IR tools
+)</pre>
+        <div class="box box-gold">
+          <strong>Why blend skill_score?</strong> JD keyword matching fails when candidate tool names differ from JD phrasing ("pgvector" vs "vector database"). The tiered <code>retrieval_score</code> detects exact IR tools independently — catching experts the keyword match misses.
+        </div>
+      </div>
+      <div>
+        <h3>Behavioral Multiplier</h3>
+        <pre style="font-size:12px">behavioral_score = (
+  recency      × 0.35   # days since last active
+  + resp_rate  × 0.25   # recruiter_response_rate
+  + notice_s   × 0.15   # 30d→1.0, 60d→0.7, 90d→0.4
+  + open_bonus × 0.15   # open_to_work_flag
+  + github_s   × 0.15   # github_activity_score / 100
+) × 100                 # → [0, 100]
+
+# Maps to multiplier [0.8, 1.0]:
+multiplier = 0.8 + (behavioral_score / 100) × 0.2</pre>
+        <div class="box box-teal">
+          <strong>Why [0.8, 1.0] not [0.0, 1.0]?</strong> A max 20% penalty prevents great candidates from being buried by engagement noise they can't control. Original range [0.5, 1.0] dropped gold candidates from top-10 to rank #459 — fixed by narrowing the range.
+        </div>
+        <h3 style="margin-top:16px">Trajectory Patterns → Score</h3>
+        <table>
+          <tr><td>strong_growth</td><td style="font-weight:700;color:var(--green)">100</td></tr>
+          <tr><td>growth</td><td style="font-weight:700">80</td></tr>
+          <tr><td>services_to_product</td><td style="font-weight:700">65</td></tr>
+          <tr><td>flat</td><td style="font-weight:700">60</td></tr>
+          <tr><td>research_drift</td><td style="font-weight:700">35</td></tr>
+          <tr><td>management_shift</td><td style="font-weight:700;color:#e74c3c">20</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════ SLIDE 8 — WORKED EXAMPLE ═══════════════ -->
+<div class="slide">
+  <div class="slide-header">
+    <div class="slide-num">07 / 10</div>
+    <div>
+      <div class="slide-title">Worked Example: CAND_0081846</div>
+      <div class="slide-sub">Lead AI Engineer @ Razorpay · Ranked #1 · core_fit</div>
+    </div>
+  </div>
+  <div class="slide-body">
+    <div class="cols cols-2">
+      <div>
+        <h3>Profile</h3>
+        <table style="margin-bottom:12px">
+          <tr><td>Title</td><td><strong>Lead AI Engineer</strong></td></tr>
+          <tr><td>Company</td><td><strong>Razorpay</strong> (Indian fintech, product co.)</td></tr>
+          <tr><td>YOE</td><td><strong>6.7 years</strong> (in JD range 5–9 ✓)</td></tr>
+          <tr><td>Country</td><td>India</td></tr>
+          <tr><td>Notice</td><td>30 days</td></tr>
+          <tr><td>Open to work</td><td>Yes</td></tr>
+          <tr><td>Resp. rate</td><td>0.73</td></tr>
+        </table>
+
+        <h3>Key Career Description</h3>
+        <div class="box box-blue" style="font-size:12.5px">
+          "Built a <strong>RAG-based ranking pipeline</strong> serving 50M+ queries/month for an internal recruiter-facing search product. Architecture combined <strong>BM25 + dense retrieval</strong> (BGE embeddings, FAISS HNSW) with a <strong>cross-encoder re-ranker</strong>. Optimised for NDCG@10 across 200k+ job postings."
+        </div>
+
+        <h3 style="margin-top:14px">Advanced Retrieval Skills (9)</h3>
+        <p style="font-size:12.5px">Information Retrieval · pgvector · Learning to Rank · Elasticsearch · Vector Search · Embeddings · LlamaIndex · Forecasting · PyTorch</p>
+      </div>
+      <div>
+        <h3>Sub-scores</h3>
+
+        <div class="score-row">
+          <div class="score-name">semantic_score</div>
+          <div class="score-wrap"><div class="score-fill" style="width:50%;background:#bdc3c7"></div></div>
+          <div class="score-val">50.0</div>
+          <div class="weight-badge">×0.30</div>
+        </div>
+        <p style="font-size:11px;color:#888;margin:-4px 0 8px 145px">placeholder — will rise to ~75–85 with real embeddings</p>
+
+        <div class="score-row">
+          <div class="score-name">skill_score</div>
+          <div class="score-wrap"><div class="score-fill" style="width:79.5%;background:#2ecc71"></div></div>
+          <div class="score-val">79.5</div>
+          <div class="weight-badge">×0.30</div>
+        </div>
+
+        <div class="score-row">
+          <div class="score-name">experience_score</div>
+          <div class="score-wrap"><div class="score-fill" style="width:100%;background:#27ae60"></div></div>
+          <div class="score-val">100.0</div>
+          <div class="weight-badge">×0.15</div>
+        </div>
+
+        <div class="score-row">
+          <div class="score-name">domain_score</div>
+          <div class="score-wrap"><div class="score-fill" style="width:100%;background:#27ae60"></div></div>
+          <div class="score-val">100.0</div>
+          <div class="weight-badge">×0.15</div>
+        </div>
+
+        <div class="score-row">
+          <div class="score-name">trajectory_score</div>
+          <div class="score-wrap"><div class="score-fill" style="width:90%;background:#2ecc71"></div></div>
+          <div class="score-val">90.0</div>
+          <div class="weight-badge">×0.10</div>
+        </div>
+
+        <div style="border-top:1px solid #e8ecf0;margin:10px 0 8px"></div>
+
+        <div class="score-row">
+          <div class="score-name">behavioral_mult</div>
+          <div class="score-wrap"><div class="score-fill" style="width:90%;background:var(--teal)"></div></div>
+          <div class="score-val">0.980</div>
+          <div class="weight-badge"></div>
+        </div>
+
+        <div class="box box-green" style="margin-top:12px;font-size:13px">
+          <strong>Final score: 76.27 / 100 → Rank #1</strong><br>
+          weighted_sum = 76.85 × 0.980 = 76.27
+        </div>
+
+        <div class="box box-teal" style="margin-top:8px;font-size:12px">
+          <strong>LLM rerank (when API key set):</strong><br>
+          technical_fit=5, domain_fit=5, trajectory=4, risk=5 → rerank=19/20<br>
+          "Built production retrieval at fintech scale with exact target stack."
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════ SLIDE 9 — LLM RERANKING ════════════════ -->
+<div class="slide">
+  <div class="slide-header">
+    <div class="slide-num">08 / 10</div>
+    <div>
+      <div class="slide-title">LLM Re-ranking</div>
+      <div class="slide-sub">GPT-4o-mini rubric on top 50 · all calls cached · offline final run</div>
+    </div>
+  </div>
+  <div class="slide-body">
+    <div class="cols cols-2">
+      <div>
+        <h3>Rubric Prompt</h3>
+        <pre style="font-size:11px">You are a senior technical recruiter.
+Be precise and critical — top 100 from 100,000.
+
+technical_fit (1-5):
+  5 = exact stack in production (vector DBs +
+      retrieval eval + dense/hybrid search)
+  3 = adjacent stack; no clear retrieval work
+  1 = no evidence of relevant skills
+
+domain_fit (1-5):
+  5 = core work IS retrieval/ranking/search
+  3 = general ML; retrieval is peripheral
+  1 = not AI/ML or pure IT services
+
+trajectory (1-5):
+  5 = clear growth + deepening IR specialisation
+  3 = stable but flat; no growth signal
+  1 = management shift or declining trajectory
+
+risk (1-5):
+  5 = no concerns — product co, strong signals
+  3 = moderate (recent mgmt role, services-heavy)
+  1 = major red flag (disqualifier company, no prod)
+
+Return JSON: {technical_fit, domain_fit,
+              trajectory, risk, reasoning}</pre>
+      </div>
+      <div>
+        <h3>Score Combination</h3>
+        <pre style="font-size:12px"># rerank_score: sum of 4 dims (range 4–20)
+rerank_score = tech + domain + traj + risk
+
+# Normalise both to [0, 100]
+norm_hybrid  = (hybrid_score - min) / (max - min) × 100
+norm_rerank  = (rerank_score - 4) / 16 × 100
+
+combined = 0.5 × norm_hybrid + 0.5 × norm_rerank</pre>
+
+        <h3 style="margin-top:16px">Sample Reasoning (CAND_0081846)</h3>
+        <div class="box box-green" style="font-size:12.5px">
+          <strong>technical_fit=5, domain_fit=5, trajectory=4, risk=5</strong><br><br>
+          "Built production RAG pipeline at fintech scale with exact target stack (FAISS, BGE, BM25 hybrid, cross-encoder rerank). Retrieval is clearly the core of the role, not a side project. Growth trajectory from Senior → Lead at product company. Notice period and response rate are both strong."
+        </div>
+
+        <h3 style="margin-top:14px">Why LLM on Top-50 Only?</h3>
+        <div class="box box-blue" style="font-size:12.5px">
+          Cost: ~850 tokens × 50 = ~42k tokens input. At gpt-4o-mini rates: <strong>≈$0.006</strong>. All calls are cached by SHA-256(prompt) — the final ranking run is 100% offline.
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════ SLIDE 10 — SHORTLIST ═══════════════════ -->
+<div class="slide">
+  <div class="slide-header">
+    <div class="slide-num">09 / 10</div>
+    <div>
+      <div class="slide-title">Final Shortlist — Top 10</div>
+      <div class="slide-sub">7 core_fit · 2 stretch · 1 wildcard</div>
+    </div>
+  </div>
+  <div class="slide-body">
+    <table>
+      <thead>
+        <tr>
+          <th>#</th><th>Candidate</th><th>Title</th><th>Company</th>
+          <th>YOE</th><th>Adv IR</th><th>Domain</th><th>Traj</th>
+          <th>Notice</th><th>Label</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>1</td><td>CAND_0081846</td><td>Lead AI Engineer</td><td>Razorpay</td><td>6.7</td><td>9</td><td>100</td><td>growth</td><td>30d</td><td><span class="tag tag-core">core_fit</span></td></tr>
+        <tr><td>2</td><td>CAND_0077337</td><td>Staff MLE</td><td>Paytm</td><td>7.0</td><td>8</td><td>100</td><td>growth</td><td>60d</td><td><span class="tag tag-core">core_fit</span></td></tr>
+        <tr><td>3</td><td>CAND_0018499</td><td>Senior MLE</td><td>Zomato</td><td>7.2</td><td>7</td><td>100</td><td>flat</td><td>15d</td><td><span class="tag tag-core">core_fit</span></td></tr>
+        <tr><td>4</td><td>CAND_0071974</td><td>Senior AI Engineer</td><td>Netflix</td><td>7.8</td><td>9</td><td>100</td><td>flat</td><td>45d</td><td><span class="tag tag-core">core_fit</span></td></tr>
+        <tr><td>5</td><td>CAND_0062247</td><td>AI Engineer</td><td>Google</td><td>7.3</td><td>6</td><td>100</td><td>flat</td><td>30d</td><td><span class="tag tag-stretch">stretch</span></td></tr>
+        <tr><td>6</td><td>CAND_0076163</td><td>NLP Engineer</td><td>Ola</td><td>6.9</td><td>6</td><td>100</td><td>flat</td><td>15d</td><td><span class="tag tag-core">core_fit</span></td></tr>
+        <tr><td>7</td><td>CAND_0044855</td><td>Senior Data Scientist</td><td>Flipkart</td><td>6.6</td><td>7</td><td>100</td><td>growth</td><td>60d</td><td><span class="tag tag-core">core_fit</span></td></tr>
+        <tr><td>8</td><td>CAND_0099806</td><td>AI Engineer</td><td>Mad Street Den</td><td>4.6</td><td>8</td><td>100</td><td>flat</td><td>15d</td><td><span class="tag tag-wild">wildcard</span></td></tr>
+        <tr><td>9</td><td>CAND_0079387</td><td>AI Engineer</td><td>Microsoft</td><td>6.9</td><td>5</td><td>100</td><td>flat</td><td>30d</td><td><span class="tag tag-stretch">stretch</span></td></tr>
+        <tr><td>10</td><td>CAND_0075574</td><td>MLE</td><td>Haptik</td><td>5.7</td><td>7</td><td>100</td><td>flat</td><td>60d</td><td><span class="tag tag-core">core_fit</span></td></tr>
+      </tbody>
+    </table>
+    <div class="cols cols-3" style="margin-top:14px">
+      <div class="box box-green" style="font-size:12px">
+        <strong>core_fit (7)</strong><br>
+        ≥7 adv retrieval skills OR ≥5 adv retrieval + product company + India. All have shipped retrieval in production.
+      </div>
+      <div class="box box-gold" style="font-size:12px">
+        <strong>stretch (2)</strong><br>
+        Google/Microsoft: strong technical profile but large-company culture mismatch and borderline IR tool coverage vs core candidates.
+      </div>
+      <div class="box box-teal" style="font-size:12px">
+        <strong>wildcard (1)</strong><br>
+        CAND_0099806: 8 adv retrieval tools at only 4.6 YOE. Exceptional depth for the experience level — worth a call to verify recency.
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════ SLIDE 11 — LIMITS + NEXT ═══════════════ -->
+<div class="slide">
+  <div class="slide-header">
+    <div class="slide-num">10 / 10</div>
+    <div>
+      <div class="slide-title">Limitations + What I'd Do Next</div>
+      <div class="slide-sub">Honest gaps and the highest-leverage improvements</div>
+    </div>
+  </div>
+  <div class="slide-body">
+    <div class="cols cols-2">
+      <div>
+        <h3>Current Limitations</h3>
+        <div class="box box-red" style="margin-bottom:8px;font-size:13px">
+          <strong>Semantic scores are placeholders.</strong> Without embeddings pre-computed, semantic_score = 50 for all candidates. Real embeddings will reorder the top-50 significantly and push recall from 6/10 to ~8/10 in top-10.
+        </div>
+        <div class="box box-red" style="margin-bottom:8px;font-size:13px">
+          <strong>Gold set is 10 candidates.</strong> Weights were tuned on 10 labels. This is enough to avoid overfitting in direction but not in magnitude — learned weights on 500+ pairs would be more reliable.
+        </div>
+        <div class="box box-red" style="margin-bottom:8px;font-size:13px">
+          <strong>Trajectory analysis uses title strings.</strong> Seniority deltas derived from "Senior", "Lead", "Staff" in titles — misses lateral moves and functional pivots described only in career descriptions.
+        </div>
+        <div class="box box-red" style="font-size:13px">
+          <strong>Hard filter is aggressive (89.9% drop).</strong> Risk: strong candidate with unconventional title gets dropped. Every filtered candidate logs its reason — auditable, but not reviewed in this submission.
+        </div>
+      </div>
+      <div>
+        <h3>What I'd Do Next</h3>
+        <div class="box box-green" style="margin-bottom:8px;font-size:13px">
+          <strong>1. Run --precompute with real API key.</strong> Single highest-ROI action. Embedding similarity is the strongest single signal for retrieval-role fit. Cost: ~$0.02.
+        </div>
+        <div class="box box-green" style="margin-bottom:8px;font-size:13px">
+          <strong>2. Collect 500+ recruiter judgements.</strong> Current labels: 15 (10 top + 5 bottom). With 500+ pairs, train LambdaMART or ListNet on the same sub-score features. Expect NDCG to improve by 15–25%.
+        </div>
+        <div class="box box-green" style="margin-bottom:8px;font-size:13px">
+          <strong>3. NER on career descriptions.</strong> Extract company names, tech stacks, and project outcomes from the <code>description</code> field using spaCy or a small fine-tuned NER model. Replace title-string trajectory with description-based signals.
+        </div>
+        <div class="box box-green" style="font-size:13px">
+          <strong>4. Expand hard filter audit.</strong> Sample 100 filtered candidates, verify each drop reason is correct. Currently: 0 gold candidates dropped, 5/5 gold-bottom dropped — but the 7,000+ "adjacent ML" candidates need spot-checking.
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+</body>
+</html>

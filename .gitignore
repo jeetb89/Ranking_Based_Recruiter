@@ -18,14 +18,14 @@ venv/
 # Jupyter
 .ipynb_checkpoints/
 
-# Large pre-computed / cache files
+# Large pre-computed / cache files — never commit
 cache/
-outputs/
 
 # Hackathon dataset — too large (465MB) to commit
 data/India_runs_data_and_ai_challenge/
-# Catch any raw JSONL dumps that land in data/
+# Raw JSONL dumps
 data/*.jsonl
 
-# Submission CSV lives in outputs/, not tracked here
-# (data/gold_ranking.csv and data/job_description.md ARE tracked)
+# outputs/ — track the submission CSV and deck; ignore scratch files
+outputs/*
+!outputs/ranked_candidates.csv
