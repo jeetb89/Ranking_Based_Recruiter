@@ -5,13 +5,17 @@ Hybrid multi-signal ranker. Each sub-score is 0–100.
 Weights are a config dict — change the dict to retune without touching logic.
 
 Sub-scores (0–100 each):
-  semantic_score   — cosine similarity × 100
-  skill_score      — % must-haves matched ×70 + % nice-to-haves ×30
-  experience_score — 100 in range, linearly decays outside
-  domain_score     — 100 retrieval/NLP, 60 adjacent, 30 unrelated
-  trajectory_score — 100 growing, 60 flat, 30 declining
+  skill_match    — must-have keyword match + assessment score validation
+  skill_depth    — duration_months × proficiency × endorsements for IR skills
+  experience     — years vs JD range (linear decay outside)
+  trajectory     — seniority growth, tenure stability, product vs services
+  semantic       — embedding cosine similarity (placeholder 50 when not pre-computed)
+  domain         — retrieval/NLP vs adjacent vs unrelated
+  quality        — verifications + completeness + assessment coverage
+  demand         — profile views/saves/searches (recruiter market signal)
 
-Final = weighted_sum(sub-scores) × behavioral_multiplier [0.5–1.0]
+Final = weighted_sum(sub-scores) × hireability_multiplier [0.8, 1.0]
+      × trap_penalty (0.2 if is_likely_trap, else 1.0)
 """
 
 from __future__ import annotations
@@ -32,16 +36,23 @@ TODAY = date(2026, 6, 12)
 # ---------------------------------------------------------------------------
 
 WEIGHTS: dict[str, float] = {
-    "semantic":   0.30,
-    "skill":      0.30,
-    "experience": 0.15,
-    "domain":     0.15,
-    "trajectory": 0.10,
+    "skill_match": 0.30,  # must-haves matched + assessment validation
+    "skill_depth": 0.20,  # duration × proficiency × endorsements
+    "experience":  0.15,  # years vs JD range
+    "trajectory":  0.10,  # seniority growth, tenure stability
+    "semantic":    0.10,  # embedding cosine (50-point neutral placeholder)
+    "domain":      0.05,  # industry/domain match
+    "quality":     0.05,  # verifications + completeness + assessed skills
+    "demand":      0.05,  # profile views/saves/searches
 }
 
-# Behavioral is a multiplier [0.5, 1.0], not a weighted term
-# — keeps engagement signals impactful without distorting sub-score inspection
-BEHAVIORAL_MULTIPLIER_RANGE = (0.8, 1.0)
+# Hireability multiplier range — availability + engagement signals
+# [0.8, 1.0]: max 20% downside so great technical candidates aren't buried
+# by engagement noise (validated against gold set)
+HIREABILITY_MULTIPLIER_RANGE = (0.8, 1.0)
+
+# Keep alias for backward compat with pipeline.py reasoning code
+BEHAVIORAL_MULTIPLIER_RANGE = HIREABILITY_MULTIPLIER_RANGE
 
 assert abs(sum(WEIGHTS.values()) - 1.0) < 1e-9, "Weights must sum to 1.0"
 
@@ -113,11 +124,42 @@ def semantic_score(jd_emb: list[float], cand_emb: list[float]) -> float:
     return (dot / (na * nb)) * 100
 
 
+def _assessment_adjustment(raw: dict) -> float:
+    """
+    Bonus/penalty from Redrob's verified skill assessments.
+    Assessment scores (0-100) are far more reliable than self-reported proficiency.
+    Applies only to IR/NLP-relevant skills. Returns adjustment in [-15, +15].
+    """
+    assessments = raw.get("redrob_signals", {}).get("skill_assessment_scores", {})
+    if not assessments:
+        return 0.0
+
+    _IR_ASSESSMENT_KEYWORDS = {
+        "nlp", "natural language", "information retrieval", "retrieval",
+        "vector", "search", "elasticsearch", "embedding", "machine learning",
+        "deep learning", "recommendation", "ranking",
+    }
+
+    adjustment = 0.0
+    for skill_name, score in assessments.items():
+        name_lower = skill_name.lower()
+        if any(kw in name_lower for kw in _IR_ASSESSMENT_KEYWORDS):
+            if score >= 75:
+                adjustment += 8.0    # verified high competence
+            elif score >= 60:
+                adjustment += 4.0
+            elif score < 40:
+                adjustment -= 6.0    # claimed skill but failed assessment
+
+    return max(-15.0, min(15.0, adjustment))
+
+
 def skill_score(jd, raw: dict) -> float:
     """
-    50% JD-keyword match + 50% retrieval depth (retrieval_score).
-    JD-keyword match = must-haves×70 + nice-to-haves×30, capped at 100.
-    retrieval_score captures actual retrieval tooling depth independently of JD phrasing.
+    50% JD-keyword match + 50% retrieval depth, ± assessment adjustment.
+    JD-keyword match = must-haves×70 + nice-to-haves×30.
+    retrieval_score captures IR tooling depth independently of JD phrasing.
+    assessment_adjustment validates claimed skills via Redrob's own test scores.
     Returns 0–100.
     """
     all_text = (
@@ -136,8 +178,103 @@ def skill_score(jd, raw: dict) -> float:
     nice_pct = nice_matched / len(nice_haves) if nice_haves else 0.0
 
     jd_match = must_pct * 70 + nice_pct * 30
-    ret = retrieval_score(raw)  # 0-100 from tiered retrieval skill detection
-    return 0.5 * jd_match + 0.5 * ret
+    ret = retrieval_score(raw)
+    base = 0.5 * jd_match + 0.5 * ret
+    return min(100.0, max(0.0, base + _assessment_adjustment(raw)))
+
+
+def skill_depth_score(raw: dict) -> float:
+    """
+    Depth of IR skill experience: duration_months × proficiency × endorsements.
+
+    For each advanced/expert IR skill, computes a per-skill depth score:
+      depth = duration_score × 0.50 + proficiency_score × 0.30 + endorsement_score × 0.20
+
+    duration_score  = min(duration_months / 60, 1.0)   — 60 months = max depth
+    proficiency     = 1.0 (expert), 0.75 (advanced), 0.45 (intermediate)
+    endorsement     = min(endorsements / 40, 1.0)       — 40 endorsements = full signal
+
+    Aggregation: average depth of top-5 IR skills, × coverage bonus (more matched = better).
+    Returns 0–100.
+    """
+    skills = raw.get("skills", [])
+
+    prof_weight = {"expert": 1.0, "advanced": 0.75, "intermediate": 0.45, "beginner": 0.15}
+
+    ir_depths = []
+    for s in skills:
+        name_lower = s["name"].lower()
+        if not (any(t in name_lower for t in _RETRIEVAL_TIER1) or
+                any(t in name_lower for t in _RETRIEVAL_TIER2)):
+            continue
+        prof = s.get("proficiency", "intermediate")
+        if prof not in ("advanced", "expert"):
+            continue
+        dur = min(s.get("duration_months", 0) / 60.0, 1.0)
+        pw  = prof_weight.get(prof, 0.45)
+        end = min(s.get("endorsements", 0) / 40.0, 1.0)
+        ir_depths.append(dur * 0.50 + pw * 0.30 + end * 0.20)
+
+    if not ir_depths:
+        return 0.0
+
+    ir_depths.sort(reverse=True)
+    avg_depth = sum(ir_depths[:5]) / min(len(ir_depths), 5)
+
+    # Coverage bonus: 5+ matched IR skills = 1.0, fewer = linear
+    coverage = min(len(ir_depths) / 5.0, 1.0)
+    return min(avg_depth * 0.70 + coverage * 0.30, 1.0) * 100.0
+
+
+def quality_score(raw: dict) -> float:
+    """
+    Profile quality: verifications + completeness + assessment coverage.
+
+    Verifications (30 pts): email + phone + linkedin
+    Completeness  (30 pts): profile_completeness_score / 100
+    Assessments   (40 pts): number of assessments + average score on relevant skills
+
+    Returns 0–100.
+    """
+    rs = raw.get("redrob_signals", {})
+
+    verif = (
+        int(rs.get("verified_email", False))
+        + int(rs.get("verified_phone", False))
+        + int(rs.get("linkedin_connected", False))
+    ) / 3.0 * 30.0
+
+    completeness = rs.get("profile_completeness_score", 50.0) / 100.0 * 30.0
+
+    assessments = rs.get("skill_assessment_scores", {})
+    if assessments:
+        n_cov = min(len(assessments) / 4.0, 1.0)   # 4+ assessments = full coverage
+        avg_s = sum(assessments.values()) / len(assessments) / 100.0
+        assess_pts = (n_cov * 0.40 + avg_s * 0.60) * 40.0
+    else:
+        assess_pts = 0.0
+
+    return min(verif + completeness + assess_pts, 100.0)
+
+
+def demand_score(raw: dict) -> float:
+    """
+    Recruiter market signal: how much organic interest this candidate attracts.
+
+    Thresholds calibrated to population p90:
+      profile_views_received_30d  → p90 = 86  (cap 90)
+      saved_by_recruiters_30d     → p90 = 15  (cap 15)
+      search_appearance_30d       → p90 = 226 (cap 230)
+      connection_count            → p90 = 595 (cap 600)
+
+    Returns 0–100.
+    """
+    rs = raw.get("redrob_signals", {})
+    views   = min(rs.get("profile_views_received_30d", 0)  / 90.0,  1.0)
+    saved   = min(rs.get("saved_by_recruiters_30d", 0)     / 15.0,  1.0)
+    search  = min(rs.get("search_appearance_30d", 0)       / 230.0, 1.0)
+    conns   = min(rs.get("connection_count", 0)            / 600.0, 1.0)
+    return (views * 0.35 + saved * 0.35 + search * 0.20 + conns * 0.10) * 100.0
 
 
 def experience_score(jd, raw: dict) -> float:
@@ -203,7 +340,7 @@ def domain_score(jd, raw: dict) -> float:
     return base
 
 
-def trajectory_score(profile: RuleBasedProfile) -> float:
+def trajectory_score(profile: RuleBasedProfile, raw: dict = None) -> float:
     """Returns 0–100. 100=strong growth, 60=flat, 30=declining/management."""
     t = profile.trajectory
     base = {
@@ -224,13 +361,31 @@ def trajectory_score(profile: RuleBasedProfile) -> float:
     if t.career_gap_months > 6:
         base -= 10.0
 
+    # JD explicitly flags "switching companies every 1.5 years" as unwanted.
+    # Penalise job-hopping: 3+ roles where average tenure < 18 months.
+    if raw:
+        ch = raw.get("career_history", [])
+        if len(ch) >= 3:
+            avg_tenure = sum(r.get("duration_months", 0) for r in ch) / len(ch)
+            if avg_tenure < 18:
+                base -= 20.0
+
     return max(base, 0.0)
 
 
 def behavioral_score(raw: dict) -> float:
     """
-    Engagement + availability signals. Returns 0–100.
-    Used as multiplier [0.5, 1.0], NOT as a weighted sub-score term.
+    Hireability / availability signals from redrob_signals. Returns 0–100.
+    Used as hireability_multiplier [0.8, 1.0] — not a weighted score term.
+
+    Signals:
+      recency    — last_active_date       (30%)
+      resp_rate  — recruiter_response_rate (20%)
+      notice     — notice_period_days     (15%)
+      icr        — interview_completion_rate (10%)
+      oar        — offer_acceptance_rate  (10%)
+      open       — open_to_work_flag      (8%)
+      resp_time  — avg_response_time_hours (7%)
     """
     rs = raw["redrob_signals"]
     last_active = date.fromisoformat(rs["last_active_date"])
@@ -240,13 +395,95 @@ def behavioral_score(raw: dict) -> float:
     resp       = rs["recruiter_response_rate"]
     notice     = rs["notice_period_days"]
     notice_s   = 1.0 if notice <= 30 else (0.7 if notice <= 60 else (0.4 if notice <= 90 else 0.1))
-    open_bonus = 0.15 if rs["open_to_work_flag"] else 0.0
-    gh         = rs["github_activity_score"]
-    gh_s       = min(gh / 100 * 0.15, 0.15) if gh > 0 else 0.0
     icr        = rs.get("interview_completion_rate", 0.8)
+    # offer_acceptance_rate = -1 means no prior offers (neutral signal, not bad)
+    # 59.6% of candidates have -1; treat as population median 0.7
+    _oar_raw   = rs.get("offer_acceptance_rate", 0.7)
+    oar        = 0.7 if _oar_raw < 0 else _oar_raw
+    open_s     = 0.08 if rs["open_to_work_flag"] else 0.0
+    avg_h      = rs.get("avg_response_time_hours", 48)
+    resp_time  = 1.0 if avg_h <= 4 else (0.7 if avg_h <= 24 else (0.4 if avg_h <= 72 else 0.1))
 
-    raw_score = recency * 0.35 + resp * 0.25 + notice_s * 0.15 + open_bonus + gh_s + icr * 0.1
-    return min(raw_score, 1.0) * 100  # 0-100
+    # Location preference (JD: Pune/Noida primary; Hyd/Mumbai/Delhi NCR acceptable)
+    location = raw.get("profile", {}).get("location", "").lower()
+    willing   = raw.get("redrob_signals", {}).get("willing_to_relocate", False)
+    if any(city in location for city in ("pune", "noida")):
+        loc_s = 0.08
+    elif any(city in location for city in ("hyderabad", "mumbai", "delhi", "gurugram", "gurgaon")):
+        loc_s = 0.05
+    elif raw.get("profile", {}).get("country", "").lower() == "india" and willing:
+        loc_s = 0.03
+    else:
+        loc_s = 0.0
+
+    raw_score = (
+        recency    * 0.28
+        + resp     * 0.18
+        + notice_s * 0.14
+        + icr      * 0.09
+        + oar      * 0.08
+        + open_s
+        + resp_time * 0.07
+        + loc_s
+    )
+    return min(raw_score, 1.0) * 100
+
+
+def extract_trap_flags(raw: dict) -> list[str]:
+    """
+    Detect data integrity failures — signals that a profile may be fabricated.
+    These are distinct from quality/fit red_flags in the parser.
+
+    Calibrated against real data:
+     - skill_months/career ratio p95 = 9.3x for real candidates → don't flag high ratios
+     - 75% of candidates have 0 assessments → can't flag "unassessed experts"
+     - career_months/YOE ratio is always ~1.0 → experience_math check uses wider bounds
+
+    A candidate with >= 2 flags receives trap_penalty = 0.2 in final_score().
+    """
+    flags = []
+    skills = raw.get("skills", [])
+    ch = raw.get("career_history", [])
+    edu = raw.get("education", [])
+    rs = raw.get("redrob_signals", {})
+
+    # 1. Expert with effectively zero duration (< 3 months is implausible for expert)
+    #    Not < 6: niche tools like Pinecone or Qdrant can be "expert" after 5 months
+    expert_very_short = [
+        s for s in skills
+        if s.get("proficiency") == "expert" and 0 < s.get("duration_months", 0) < 3
+    ]
+    if expert_very_short:
+        flags.append("expert_duration_implausible")
+
+    # 2. Career before education (start_date < earliest education end year)
+    if ch and edu:
+        try:
+            first_role_year = int(min(r["start_date"] for r in ch)[:4])
+            earliest_edu_end = min(e.get("end_year", 9999) for e in edu)
+            if first_role_year < earliest_edu_end - 3:
+                flags.append("career_before_education")
+        except (ValueError, TypeError, KeyError):
+            pass
+
+    # 3. Too-perfect engagement — all key rates at 0.99+
+    # Note: offer_acceptance_rate = -1 means no offers → not "perfect"
+    _oar = rs.get("offer_acceptance_rate", 0)
+    if (rs.get("recruiter_response_rate", 0) >= 0.99
+            and rs.get("interview_completion_rate", 0) >= 0.99
+            and _oar >= 0.99
+            and rs.get("profile_completeness_score", 0) >= 99):
+        flags.append("too_perfect")
+
+    # 4. Expert-level claims with 0 duration (literal zero, not just short)
+    expert_zero = sum(
+        1 for s in skills
+        if s.get("proficiency") == "expert" and s.get("duration_months", -1) == 0
+    )
+    if expert_zero >= 4:
+        flags.append("expert_zero_duration")
+
+    return flags
 
 
 def title_score(raw: dict) -> float:
@@ -278,24 +515,33 @@ def retrieval_score(raw: dict) -> float:
 
 
 def behavioral_multiplier(bscore_0_100: float) -> float:
-    """Converts 0-100 behavioral score to multiplier [0.5, 1.0]."""
-    lo, hi = BEHAVIORAL_MULTIPLIER_RANGE
+    """Converts 0-100 hireability score to multiplier in HIREABILITY_MULTIPLIER_RANGE."""
+    lo, hi = HIREABILITY_MULTIPLIER_RANGE
     return lo + (bscore_0_100 / 100) * (hi - lo)
 
 
-def final_score(sem: float, sk: float, exp: float, dom: float, traj: float, beh: float) -> float:
+def final_score(
+    sem: float, sk: float, depth: float, exp: float,
+    dom: float, traj: float, qual: float, dem: float,
+    beh: float, trap_flags: int = 0,
+) -> float:
     """
-    Weighted sum of sub-scores (all 0-100) × behavioral multiplier.
-    Returns 0-100.
+    Weighted sum × hireability_multiplier × trap_penalty. Returns 0–100.
+    All sub-scores are 0–100.
+    trap_penalty = 0.2 if trap_flags >= 2, else 1.0.
     """
     ws = (
-        WEIGHTS["semantic"]   * sem
-        + WEIGHTS["skill"]    * sk
-        + WEIGHTS["experience"] * exp
-        + WEIGHTS["domain"]   * dom
-        + WEIGHTS["trajectory"] * traj
+        WEIGHTS["skill_match"] * sk
+        + WEIGHTS["skill_depth"] * depth
+        + WEIGHTS["experience"]  * exp
+        + WEIGHTS["trajectory"]  * traj
+        + WEIGHTS["semantic"]    * sem
+        + WEIGHTS["domain"]      * dom
+        + WEIGHTS["quality"]     * qual
+        + WEIGHTS["demand"]      * dem
     )
-    return ws * behavioral_multiplier(beh)
+    trap_penalty = 0.2 if trap_flags >= 2 else 1.0
+    return ws * behavioral_multiplier(beh) * trap_penalty
 
 
 # ---------------------------------------------------------------------------
@@ -316,42 +562,52 @@ def score_candidate(
     if profile is None:
         profile = rule_parse(raw)
 
-    sk   = skill_score(jd, raw)
-    exp  = experience_score(jd, raw)
-    dom  = domain_score(jd, raw)
-    traj = trajectory_score(profile)
-    beh  = behavioral_score(raw)
-    fs   = final_score(sem, sk, exp, dom, traj, beh)
+    sk    = skill_score(jd, raw)
+    depth = skill_depth_score(raw)
+    exp   = experience_score(jd, raw)
+    dom   = domain_score(jd, raw)
+    traj  = trajectory_score(profile, raw)
+    qual  = quality_score(raw)
+    dem   = demand_score(raw)
+    beh   = behavioral_score(raw)
 
-    # Internal diagnostics kept for debugging
+    trap_flags = extract_trap_flags(raw)
+    fs = final_score(sem, sk, depth, exp, dom, traj, qual, dem, beh, trap_flags=len(trap_flags))
+
+    # Diagnostic internals
     ts = title_score(raw)
     rs = retrieval_score(raw)
 
     return {
-        "candidate_id":     raw["candidate_id"],
-        "title":            raw["profile"]["current_title"],
-        "company":          raw["profile"]["current_company"],
-        "yoe":              raw["profile"]["years_of_experience"],
-        "country":          raw["profile"]["country"],
-        "score":            round(fs, 2),
-        # Spec sub-scores (0-100)
-        "semantic_score":   round(sem, 1),
-        "skill_score":      round(sk, 1),
-        "experience_score": round(exp, 1),
-        "domain_score":     round(dom, 1),
-        "trajectory_score": round(traj, 1),
-        "behavioral_score": round(beh, 1),
-        "behavioral_mult":  round(behavioral_multiplier(beh), 3),
+        "candidate_id":      raw["candidate_id"],
+        "title":             raw["profile"]["current_title"],
+        "company":           raw["profile"]["current_company"],
+        "yoe":               raw["profile"]["years_of_experience"],
+        "country":           raw["profile"]["country"],
+        "score":             round(fs, 2),
+        # Sub-scores (0-100)
+        "semantic_score":    round(sem, 1),
+        "skill_score":       round(sk, 1),
+        "skill_depth_score": round(depth, 1),
+        "experience_score":  round(exp, 1),
+        "domain_score":      round(dom, 1),
+        "trajectory_score":  round(traj, 1),
+        "quality_score":     round(qual, 1),
+        "demand_score":      round(dem, 1),
+        "behavioral_score":  round(beh, 1),
+        "behavioral_mult":   round(behavioral_multiplier(beh), 3),
         # Diagnostic internals
-        "title_score":      round(ts, 1),
-        "retrieval_score":  round(rs, 1),
-        "n_retrieval_adv":  profile.n_retrieval_adv,
+        "title_score":       round(ts, 1),
+        "retrieval_score":   round(rs, 1),
+        "n_retrieval_adv":   profile.n_retrieval_adv,
         "trajectory_pattern": profile.trajectory.pattern,
-        "red_flags":        "|".join(profile.red_flags),
-        "open_to_work":     raw["redrob_signals"]["open_to_work_flag"],
-        "notice_days":      raw["redrob_signals"]["notice_period_days"],
-        "resp_rate":        raw["redrob_signals"]["recruiter_response_rate"],
-        "github":           raw["redrob_signals"]["github_activity_score"],
+        "red_flags":         "|".join(profile.red_flags),
+        "trap_flags":        "|".join(trap_flags),
+        "trap_flag_count":   len(trap_flags),
+        "open_to_work":      raw["redrob_signals"]["open_to_work_flag"],
+        "notice_days":       raw["redrob_signals"]["notice_period_days"],
+        "resp_rate":         raw["redrob_signals"]["recruiter_response_rate"],
+        "github":            raw["redrob_signals"]["github_activity_score"],
     }
 
 

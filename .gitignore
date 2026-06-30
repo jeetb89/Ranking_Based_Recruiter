@@ -1,5 +1,8 @@
-# Secrets & environment
+# Secrets & environment — never commit real keys
 .env
+*.env
+.env.local
+.env.*.local
 
 # Python
 __pycache__/
@@ -14,6 +17,7 @@ venv/
 
 # OS
 .DS_Store
+Thumbs.db
 
 # Jupyter
 .ipynb_checkpoints/
@@ -26,6 +30,16 @@ data/India_runs_data_and_ai_challenge/
 # Raw JSONL dumps
 data/*.jsonl
 
-# outputs/ — track the submission CSV and deck; ignore scratch files
+# outputs/ — track the submission CSV; ignore scratch files
 outputs/*
 !outputs/ranked_candidates.csv
+
+# Frontend build artifacts
+react-frontend/dist/
+react-frontend/.env
+react-frontend/.env.local
+react-frontend/.env.*.local
+
+# Logs
+*.log
+nohup.out

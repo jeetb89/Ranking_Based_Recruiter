@@ -37,31 +37,31 @@ ai_usage_summary: |
   re-ranking. Retrieval-specific scoring logic and rubric design were done manually.
 
 methodology_summary: |
-  Two-stage hybrid ranker with LLM re-ranking layer.
+  Three-stage pipeline: hard filter → 8-signal hybrid scorer → LLM re-ranker.
 
-  Stage 1 — Hard filter (O(n), <1s on 100k): Rule-based filter drops clear non-fits:
-  honeypots (expert skills with 0 duration), non-ML titles (HR managers, civil
-  engineers), under-3y experience, and services-only backgrounds with no ML skills.
-  10,060 of 100,000 survive (10%).
+  Stage 1 — Hard filter (O(n), <1s on 100k): drops non-ML titles, honeypots
+  (4+ expert skills with 0 duration; YOE >> career history; date timeline
+  inconsistencies), under-3y candidates, and services-only with no ML skills.
+  10,060 / 100,000 survive (10.1%).
 
-  Stage 2 — Hybrid scoring on survivors: Five 0-100 sub-scores weighted by
-  {semantic: 30%, skill: 30%, experience: 15%, domain: 15%, trajectory: 10%}.
-  Skill score blends JD keyword match (50%) with tiered retrieval skill depth
-  detection (50%) — the latter catches candidates whose tool names differ slightly
-  from JD phrasing. Behavioral signals (recency, response rate, notice period,
-  GitHub activity) act as a [0.8, 1.0] multiplier rather than a weighted term,
-  preventing great candidates from being buried by engagement noise.
+  Stage 2 — Hybrid scorer (8 sub-scores, each 0-100):
+    skill_match (30%): JD keyword match blended with tiered IR tool detection
+      + Redrob skill_assessment_scores for validation.
+    skill_depth (20%): per IR skill — duration_months × proficiency × endorsements.
+      This is the primary differentiator: a candidate with 60+ months expert-level
+      Elasticsearch outranks one who merely listed it.
+    experience (15%): 100 in the 5-9y JD range, linear decay outside.
+    trajectory (10%): seniority growth, tenure stability; -20pt for job-hopping
+      (<18m avg tenure across 3+ roles, per JD's explicit disqualifier).
+    semantic (10%): embedding cosine similarity (50-point neutral when cold).
+    domain (5%), quality (5%): verifications + assessment coverage.
+    demand (5%): profile views/saves/searches — market signal.
+  Final = weighted_sum × hireability_multiplier[0.8,1.0] × trap_penalty(0.2).
 
-  Stage 3 — LLM re-rank (top 50): GPT-4o-mini evaluates each of the top 50 on a
-  4-dimension rubric (technical_fit, domain_fit, trajectory, risk — each 1-5).
-  Final score = 50% normalised hybrid + 50% normalised LLM score. All LLM calls
-  are cached — the ranking run itself is fully offline.
-
-  Key design choices: (1) retrieval_score internal helper catches IR-specialised
-  candidates that JD keyword matching misses; (2) anti-stuffing: non-ML titles are
-  hard-filtered before any scoring, not down-weighted; (3) behavioral multiplier
-  floor of 0.8 prevents great candidates from being penalised by low engagement
-  signals they can't control.
+  Stage 3 — LLM re-rank (top 50 via GPT-4o-mini, all calls cached offline):
+  4-dimension rubric (technical_fit, domain_fit, trajectory, risk, each 1-5).
+  Combined = 50% normalised hybrid + 50% normalised LLM. Ranking is fully
+  offline after pre-computation; no network calls during rank step.
 
 declarations:
   read_submission_spec: true

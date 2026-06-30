@@ -68,27 +68,73 @@ _NON_ML_TITLES = {
 # Honeypot detection (Step 7 from spec — don't rank honeypots)
 # ---------------------------------------------------------------------------
 
+_TODAY = None
+
+def _get_today():
+    global _TODAY
+    if _TODAY is None:
+        from datetime import date
+        _TODAY = date(2026, 6, 12)
+    return _TODAY
+
+
 def _detect_honeypot(raw: dict) -> bool:
     """
     Returns True if the profile shows honeypot signals.
-    Honeypots: experience at a company impossible given its founding date,
-    or 'expert' at many skills with 0 months used.
+
+    Three patterns detected:
+    1. Expert in 4+ skills with 0 duration_months (classic honeypot)
+    2. Stated YOE >> sum of career history durations (impossible math)
+    3. Date-based timeline inconsistency:
+       a. duration_months in a role differs from actual date span by >24 months
+       b. Earliest career start date implies far fewer years than claimed YOE (>4y gap)
     """
+    from datetime import date
+
     skills = raw.get("skills", [])
-    expert_zero_duration = sum(
+    ch = raw.get("career_history", [])
+    yoe = raw["profile"]["years_of_experience"]
+    today = _get_today()
+
+    # Pattern 1: expert in many skills with 0 duration
+    expert_zero = sum(
         1 for s in skills
         if s.get("proficiency") == "expert" and s.get("duration_months", 0) == 0
     )
-    if expert_zero_duration >= 4:
+    if expert_zero >= 4:
         return True
 
-    # If stated YOE >> sum of career history duration (with slack for gaps/overlaps)
-    yoe = raw["profile"]["years_of_experience"]
-    ch = raw.get("career_history", [])
+    # Pattern 2: YOE >> sum of career history (allow 1.5× for overlapping roles)
     total_months = sum(r.get("duration_months", 0) for r in ch)
-    # Allow 20% slack — some overlap between roles is normal
     if total_months > 0 and yoe * 12 > total_months * 1.5 + 18:
         return True
+
+    # Pattern 3a: duration_months wildly mismatches actual start→end date span
+    for r in ch:
+        sd = r.get("start_date")
+        ed = r.get("end_date")
+        dur = r.get("duration_months", 0)
+        if not sd:
+            continue
+        try:
+            start = date.fromisoformat(sd)
+            end = date.fromisoformat(ed) if ed else today
+            actual = (end.year - start.year) * 12 + (end.month - start.month)
+            if abs(actual - dur) > 24:
+                return True
+        except (ValueError, TypeError):
+            pass
+
+    # Pattern 3b: earliest career start implies 4+ fewer years than claimed YOE
+    if ch:
+        try:
+            starts = [date.fromisoformat(r["start_date"]) for r in ch if r.get("start_date")]
+            if starts:
+                implied_yoe = (today - min(starts)).days / 365.25
+                if yoe - implied_yoe > 4:
+                    return True
+        except (ValueError, TypeError):
+            pass
 
     return False
 

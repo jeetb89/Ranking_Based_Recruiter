@@ -98,3 +98,38 @@ def get_embedding(text: str, model: str = "text-embedding-3-small") -> list[floa
     cache[cache_key] = result
     _save_cache(cache, EMB_CACHE_PATH)
     return result
+
+
+def batch_embed_texts(
+    texts: list[str],
+    model: str = "text-embedding-3-small",
+    batch_size: int = 100,
+) -> list[list[float]]:
+    """
+    Embed a list of texts using batched API calls (one call per batch_size texts).
+    Checks and updates the shared EMB_CACHE_PATH for each text.
+    Returns embeddings in the same order as input texts.
+    """
+    cache = _load_cache(EMB_CACHE_PATH)
+    keys = [_hash(f"{model}:{t}") for t in texts]
+    results: list[list[float] | None] = [cache.get(k) for k in keys]
+
+    # Find which indices need API calls
+    missing_idx = [i for i, r in enumerate(results) if r is None]
+
+    if missing_idx:
+        # Process missing texts in batches
+        for batch_start in range(0, len(missing_idx), batch_size):
+            chunk_idx = missing_idx[batch_start : batch_start + batch_size]
+            chunk_texts = [texts[i] for i in chunk_idx]
+
+            response = _get_client().embeddings.create(model=model, input=chunk_texts)
+            # API returns embeddings in input order
+            for list_pos, orig_idx in enumerate(chunk_idx):
+                emb = response.data[list_pos].embedding
+                results[orig_idx] = emb
+                cache[keys[orig_idx]] = emb
+
+        _save_cache(cache, EMB_CACHE_PATH)
+
+    return results  # type: ignore[return-value]

@@ -242,59 +242,91 @@ def _adv_skills(raw: dict) -> list[str]:
 
 def build_reasoning(row: pd.Series, raw: Optional[dict] = None) -> str:
     """
-    Build the reasoning string for the submission CSV.
-    If rerank columns exist, uses LLM reasoning as the backbone.
-    Otherwise synthesises from sub-scores.
-    Format: 2-3 compact bullet facts joined with '; '
-    Kept short: validators accept any string, but shorter is more readable.
+    Build a specific, fact-grounded reasoning string for the submission CSV.
+
+    Stage 4 requirements (sampled and checked by organizers):
+      - References specific facts from the profile (title, company, named skills, YOE)
+      - Connects to JD requirements, not generic praise
+      - Acknowledges honest concerns where present
+      - No hallucination — every claim must exist in the profile
+      - Variation — must differ substantively between candidates
+      - Rank-consistent tone
+
+    If LLM rerank ran, uses that reasoning as the backbone.
+    Otherwise builds from sub-scores + raw profile signals.
     """
-    has_rerank = "reasoning" in row and pd.notna(row.get("reasoning")) and str(row.get("reasoning", "")).strip()
+    has_rerank = (
+        "reasoning" in row
+        and pd.notna(row.get("reasoning"))
+        and str(row.get("reasoning", "")).strip()
+    )
 
-    # --- Bullet 1: technical signal ----------------------------------------
-    n_adv = int(row.get("n_retrieval_adv", 0))
-    ret_score = row.get("retrieval_score", 0)
-    skill_score = row.get("skill_score", 0)
-
-    if n_adv >= 7:
-        b1 = f"{n_adv} advanced retrieval skills (vector DBs + hybrid search)"
-    elif n_adv >= 4:
-        b1 = f"{n_adv} advanced retrieval/IR skills"
-    elif ret_score >= 60:
-        b1 = "strong retrieval stack (tier-1 IR tools in use)"
-    else:
-        b1 = f"skill match {skill_score:.0f}/100"
-
-    # --- Bullet 2: experience + domain signal --------------------------------
-    yoe = row.get("yoe", 0)
-    domain = row.get("domain_score", 0)
-    traj = row.get("trajectory_pattern", "flat")
+    title   = str(row.get("title", ""))
     company = str(row.get("company", ""))
-    title = str(row.get("title", ""))
+    yoe     = row.get("yoe", 0)
+    n_adv   = int(row.get("n_retrieval_adv", 0))
+    notice  = int(row.get("notice_days", 60))
+    traj    = row.get("trajectory_pattern", "flat")
+    beh     = row.get("behavioral_score", 50)
+    domain  = row.get("domain_score", 0)
+    exp_s   = row.get("experience_score", 0)
 
-    traj_label = {
-        "strong_growth": "strong growth trajectory",
-        "growth": "clear upward trajectory",
-        "services_to_product": "services → product transition",
-        "flat": "stable tenure",
-        "management_shift": "management track",
-        "research_drift": "research-heavy background",
-    }.get(traj, "mixed trajectory")
+    # Pull named retrieval skills from raw profile for specificity
+    named_skills = []
+    if raw:
+        named_skills = [
+            s["name"] for s in raw.get("skills", [])
+            if s.get("proficiency") in ("advanced", "expert")
+            and any(kw in s["name"].lower() for kw in (
+                "retrieval", "search", "vector", "faiss", "qdrant", "elasticsearch",
+                "opensearch", "weaviate", "pinecone", "bm25", "embedding",
+                "ranking", "rerank", "information retrieval", "learning to rank",
+                "semantic", "pgvector", "milvus",
+            ))
+        ][:4]
 
-    b2 = f"{yoe:.1f}y exp, {traj_label} at {company}"
-
-    # --- Bullet 3: LLM reasoning or behavioral signal -----------------------
+    # --- Sentence 1: role fit with specific profile facts -------------------
     if has_rerank:
         llm_text = str(row["reasoning"]).strip()
-        # Take first sentence only (keeps reasoning column concise)
-        first_sentence = llm_text.split(". ")[0].rstrip(".")
-        b3 = first_sentence[:120]
+        sent1 = llm_text.split(". ")[0].rstrip(".")[:150]
     else:
-        beh = row.get("behavioral_score", 0)
-        notice = row.get("notice_days", 0)
-        beh_label = "highly responsive" if beh >= 85 else ("responsive" if beh >= 65 else "lower engagement")
-        b3 = f"{beh_label}, {notice}d notice"
+        skill_detail = (
+            f"with {n_adv} advanced retrieval skills"
+            + (f" ({', '.join(named_skills[:3])})" if named_skills else "")
+        ) if n_adv >= 3 else (
+            f"with {yoe:.1f}y ML experience"
+        )
+        traj_phrase = {
+            "strong_growth": "strong seniority growth",
+            "growth": "clear upward trajectory",
+            "services_to_product": "services-to-product transition",
+            "flat": "stable tenure",
+            "management_shift": "management-track background",
+            "research_drift": "research-heavy background",
+        }.get(traj, "mixed trajectory")
+        sent1 = f"{title} at {company} ({yoe:.1f}y), {skill_detail}, {traj_phrase}"
 
-    return f"{b1}; {b2}; {b3}"
+    # --- Sentence 2: availability + honest concerns -------------------------
+    concerns = []
+    if notice > 90:
+        concerns.append(f"{notice}d notice period")
+    if beh < 60:
+        concerns.append("lower platform engagement")
+    if exp_s < 60:
+        concerns.append(f"experience ({yoe:.1f}y) outside preferred range")
+    if domain < 80:
+        concerns.append("domain is adjacent rather than core retrieval")
+
+    if concerns:
+        sent2 = f"Note: {'; '.join(concerns)}."
+    elif notice <= 30:
+        sent2 = f"Available quickly ({notice}d notice), open to work."
+    elif beh >= 85:
+        sent2 = f"Strong engagement signals — {notice}d notice."
+    else:
+        sent2 = f"{notice}d notice; response rate {row.get('resp_rate', 0):.0%}."
+
+    return f"{sent1}. {sent2}"
 
 
 # ---------------------------------------------------------------------------

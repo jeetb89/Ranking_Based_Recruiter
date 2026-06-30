@@ -130,9 +130,16 @@ def _run_precompute(args):
     # Hard filter
     survivors = hard_filter(all_candidates)
 
-    # Embed candidates
-    print(f"\nEmbedding {len(survivors):,} candidates...")
-    emb_cache = compute_candidate_embeddings(survivors, verbose=True)
+    # Two-pass embedding strategy:
+    #   Pass 1 — score all survivors with semantic=50 placeholder (fast, no API)
+    #   Pass 2 — embed only top-500 by hybrid score (5 batch calls vs. 101)
+    print(f"\nPass 1: scoring all {len(survivors):,} survivors with placeholder semantic...")
+    from src.scoring import rank_all as _rank_all
+    pre_df = _rank_all(survivors, jd, jd_embedding=None, emb_cache=None, verbose=False)
+    top500_ids = set(pre_df.head(500)["candidate_id"].tolist())
+    top500 = [c for c in survivors if c["candidate_id"] in top500_ids]
+    print(f"Pass 2: batch-embedding top {len(top500)} candidates...")
+    emb_cache = compute_candidate_embeddings(top500, verbose=True)
 
     # Embed JD
     print("Embedding JD...")

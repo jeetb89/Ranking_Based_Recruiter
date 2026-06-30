@@ -1,90 +1,188 @@
-# Redrob AI Recruiter — India Runs Data & AI Challenge
+# AI Based Recruiter
 
-Ranks 100,000 candidates for a Senior AI Engineer role in **<20 seconds** on CPU, with no network calls during ranking. Outputs a [spec-compliant](data/India_runs_data_and_ai_challenge/submission_metadata_template.yaml) `ranked_candidates.csv` of the top 100.
-
----
-
-## Problem
-
-Keyword matching is broken for technical hiring. The sample submission ranks HR Managers and Accountants #1 because they listed nine AI skill keywords — the same trap this system is explicitly designed to avoid.
-
-Real fit requires understanding *career trajectory*, *retrieval depth*, *domain context*, and *availability* — not keyword counts.
+A full-stack AI recruiting tool that ranks candidates against a job description using a multi-signal scoring pipeline. Includes a React web UI, a FastAPI backend, and a CockroachDB store.
 
 ---
 
-## Approach
+## What It Does
+
+**Problem**: Keyword matching promotes candidates who listed many AI buzzwords — HR Managers and Accountants can outrank real engineers if they copied the right terms. Counting keywords doesn't measure fit.
+
+**Solution**: A three-stage pipeline that evaluates *retrieval depth*, *career trajectory*, *domain alignment*, and *hireability signals* — not keyword frequency.
+
+---
+
+## Architecture
 
 ```
-candidates.jsonl (100k)
+Job Description (form / file / paste)
         │
         ▼
-┌───────────────────────────────────────────────────────┐
-│  STAGE 1 — Hard Filter (O(n), <1s, no ML)             │
-│  ✗ Non-ML titles (HR Manager, Civil Engineer…)         │
-│  ✗ Honeypots (expert in 10 skills, 0 months used)     │
-│  ✗ Under-3y experience                                 │
-│  ✗ Services-only + zero ML skills                     │
-│  10,060 / 100,000 survive (10.1%)                      │
-└───────────────────────┬───────────────────────────────┘
-                        │
-                        ▼
-┌───────────────────────────────────────────────────────┐
-│  STAGE 2 — Hybrid Scorer (10k candidates, ~5s)        │
-│                                                       │
-│  semantic_score  (30%) — embedding cosine ×100        │
-│  skill_score     (30%) — JD-keyword match ×0.5        │
-│                          + retrieval depth ×0.5       │
-│  experience_score(15%) — 100 in JD range, decay out   │
-│  domain_score    (15%) — 100 retrieval/NLP, 60 adj    │
-│  trajectory_score(10%) — growth/flat/declining        │
-│                                                       │
-│  final = weighted_sum × behavioral_multiplier[0.8,1.0]│
-└───────────────────────┬───────────────────────────────┘
-                        │ top 50
-                        ▼
-┌───────────────────────────────────────────────────────┐
-│  STAGE 3 — LLM Re-ranker (GPT-4o-mini, cached)       │
-│  Rubric: technical_fit · domain_fit · trajectory ·   │
-│          risk  (each 1–5)                             │
-│  combined = 50% hybrid + 50% LLM rerank              │
-└───────────────────────┬───────────────────────────────┘
-                        │ top 100
-                        ▼
-                outputs/ranked_candidates.csv
+┌────────────────────────────────────────────────────┐
+│  STAGE 1 — Hard Filter  (SQL + Python, <1s)        │
+│  • SQL pre-filter: yoe, non-ML title exclusion,    │
+│    skill keyword presence                           │
+│  • Python: honeypot detection (10 "expert" skills, │
+│    0 months used), services-only check             │
+│  ~10% of candidates survive                        │
+└────────────────────────┬───────────────────────────┘
+                         │
+                         ▼
+┌────────────────────────────────────────────────────┐
+│  STAGE 2 — Hybrid Scorer  (8 sub-scores, 0–100)   │
+│                                                    │
+│  skill_match    30%  must-have keyword coverage    │
+│  skill_depth    20%  duration × proficiency ×      │
+│                      endorsements for IR skills    │
+│  experience     15%  years vs JD range (decay)     │
+│  trajectory     10%  seniority growth, tenure      │
+│  semantic       10%  embedding cosine similarity   │
+│  domain          5%  retrieval/NLP alignment       │
+│  quality         5%  completeness + verifications  │
+│  demand          5%  profile views / recruiter     │
+│                      saves / search appearances    │
+│                                                    │
+│  final = weighted_sum × hireability_mult [0.8–1.0] │
+└────────────────────────┬───────────────────────────┘
+                         │ top 100
+                         ▼
+┌────────────────────────────────────────────────────┐
+│  STAGE 3 — LLM Reasoning  (on-demand, per click)  │
+│  GPT-4o-mini produces a recruiter briefing per     │
+│  candidate using full profile + JD context         │
+└────────────────────────────────────────────────────┘
 ```
-
-**Two-phase execution**: online pre-computation runs once (embeds 10k candidates, warms LLM cache ≈ $0.02). All subsequent ranking runs are fully offline, <20s on CPU.
 
 ---
 
-## How to Run
+## Stack
 
-**1. Install dependencies**
+| Layer | Technology |
+|---|---|
+| Frontend | React 18, Vite, MUI v9, Redux Toolkit |
+| Backend | FastAPI, Python 3.11, Uvicorn |
+| Database | CockroachDB (PostgreSQL-compatible) |
+| LLM | OpenAI GPT-4o-mini (candidate reasoning) |
+| Scoring | Pure Python — pandas, numpy, no ML inference at rank-time |
+
+---
+
+## Running Locally
+
+**Prerequisites**: Python 3.11+, Node 20+, a CockroachDB instance (or local `candidates.jsonl`).
+
+### 1. Backend
+
 ```bash
+# Create and activate venv
+python3 -m venv venv
+source venv/bin/activate
+
+# Install dependencies
 pip install -r requirements.txt
-```
 
-**2. Set up API key** (needed once for pre-computation; not needed during ranking)
-```bash
+# Configure environment
 cp .env.example .env
-# Edit .env and add: OPENAI_API_KEY=sk-...
+# Edit .env:
+#   DATABASE_URL=postgresql://...   (CockroachDB connection string)
+#   OPENAI_API_KEY=sk-...           (for LLM candidate reasoning)
+
+# Start API server
+uvicorn api:app --reload --port 8000
 ```
 
-**3a. Pre-compute** (one-time, ~3–5 minutes, requires API key)
+The API starts at `http://localhost:8000`. On startup it connects to CockroachDB and reports how many candidates are loaded. Falls back to a local `candidates.jsonl` if `DATABASE_URL` is not set.
+
+### 2. Frontend
+
 ```bash
-python rank.py --precompute --candidates data/India_runs_data_and_ai_challenge/candidates.jsonl
+cd react-frontend
+nvm use 20          # Node 20 required
+npm install
+npm run dev         # dev server at http://localhost:5173
 ```
 
-**3b. Rank** (offline, <20 seconds, no API key needed after pre-compute)
+Vite proxies `/api/*` to `localhost:8000` — no CORS config needed.
+
+### 3. Ingest candidates (first time)
+
 ```bash
-python rank.py --candidates data/India_runs_data_and_ai_challenge/candidates.jsonl \
-               --out outputs/ranked_candidates.csv
+# Load candidates.jsonl into CockroachDB
+python db/ingest.py data/India_runs_data_and_ai_challenge/candidates.jsonl
 ```
 
-**Without API key** (hybrid score only, still produces valid submission):
-```bash
-python rank.py --no-rerank --candidates ./candidates.jsonl --out ./submission.csv
+---
+
+## API Endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/health` | Backend status + candidate count |
+| `POST` | `/api/rank` | Rank candidates against a JD payload |
+| `POST` | `/api/parse-jd` | Extract structured JD fields from text or `.docx` file |
+| `POST` | `/api/explain` | GPT-4o-mini reasoning for a specific ranked candidate |
+| `POST` | `/api/candidates` | Submit a new candidate profile via the resume form |
+| `GET` | `/api/runs` | Recent ranking run history |
+
+### `POST /api/rank` payload
+
+```json
+{
+  "title": "Senior AI Engineer",
+  "must_have_skills": ["embeddings", "retrieval", "semantic search"],
+  "nice_to_have_skills": ["langchain", "colbert"],
+  "core_domains": ["retrieval", "nlp"],
+  "min_years": 5,
+  "max_years": 9,
+  "dealbreaker_company_types": ["services"],
+  "max_notice_days": 90,
+  "top_n": 100
+}
 ```
+
+---
+
+## Web UI
+
+**Rank Candidates tab**
+
+- Build a JD via form (skills, years, domains, notice period) or paste / upload a `.docx`
+- Click **Rank** to score all candidates — results appear ranked with sub-score breakdowns
+- Click any candidate card to open the detail view: 8 score bars with weights, algorithmic reasoning, and a GPT-4o-mini recruiter briefing
+
+**Submit Resume tab**
+
+- 6-step wizard: Profile → Skills → Career → Education → Preferences → Review
+- Submitted profiles are inserted into CockroachDB with a generated `CAND_XXXXXXXX` ID
+- Returns a profile completeness score (0–100) broken down by section
+
+---
+
+## Scoring Details
+
+### Hard Filter (Stage 1)
+
+Removes candidates before scoring to keep ranking fast:
+
+- **Non-ML titles**: HR Manager, Accountant, Civil Engineer, Frontend Engineer, etc.
+- **Honeypots**: Profiles claiming expert-level in 10+ skills but 0 months of use
+- **Under-experience**: Below `min_years - 2` years
+- **Services-only with no ML skills**: TCS/Infosys/Wipro profiles with no retrieval or NLP keywords
+
+### Sub-score Breakdown
+
+| Score | Weight | What it measures |
+|---|---|---|
+| `skill_match` | 30% | Fraction of must-have skills present, validated against assessment scores |
+| `skill_depth` | 20% | For retrieval/IR skills: duration × proficiency tier × endorsements |
+| `experience` | 15% | Linear score in `[min, max]` range, decay outside |
+| `trajectory` | 10% | Seniority growth across roles, tenure stability, product vs services weight |
+| `semantic` | 10% | Cosine similarity of candidate embedding to JD embedding (50-point neutral when not pre-computed) |
+| `domain` | 5% | Retrieval/NLP domain = 100, adjacent = 60, unrelated = 20 |
+| `quality` | 5% | Profile completeness + verified email/phone + assessed skills coverage |
+| `demand` | 5% | Platform signals: profile views, saves, search appearances in last 30 days |
+
+**Hireability multiplier** `[0.8–1.0]`: applied on top of the weighted sum. Factors in open-to-work flag, notice period, response rate, and interview completion rate. Capped at 20% downside so strong technical candidates aren't buried by engagement noise.
 
 ---
 
@@ -92,85 +190,68 @@ python rank.py --no-rerank --candidates ./candidates.jsonl --out ./submission.cs
 
 ```
 Ai-recruiter/
-├── rank.py                        # CLI entry point (reproduce_command)
+├── api.py                         # FastAPI app — all HTTP endpoints
+├── rank.py                        # CLI entry point for offline ranking
 ├── src/
-│   ├── pipeline.py                # orchestrator — load → filter → score → rerank → save
+│   ├── pipeline.py                # Orchestrator: filter → score → rerank → save
+│   ├── scoring.py                 # 8 sub-scores + hireability multiplier
 │   ├── filters/
-│   │   └── hard_filter.py         # Stage 1: rule-based, O(n), <1s on 100k
-│   ├── embeddings.py              # embedding text builders + cosine similarity
-│   ├── scoring.py                 # hybrid scorer — 5 sub-scores + behavioral multiplier
-│   ├── reranker.py                # LLM rubric (Steps 19–22) + pairwise tiebreakers
+│   │   └── hard_filter.py         # Stage 1 rule-based filter (O(n), <1s)
+│   ├── embeddings.py              # Embedding text builders + cosine similarity
+│   ├── reranker.py                # LLM rubric-based reranker (cached)
 │   └── parsers/
-│       ├── jd_parser.py           # JD → ParsedJD (LLM, cached)
-│       └── candidate_parser.py    # candidate → RuleBasedProfile + trajectory analysis
-├── data/
-│   ├── gold_ranking.csv           # 10 gold-top + 5 gold-bottom for validation
-│   └── job_description.md         # JD text
+│       ├── jd_parser.py           # JD text → ParsedJD struct (LLM-assisted)
+│       └── candidate_parser.py    # Candidate → RuleBasedProfile + trajectory
+├── db/
+│   ├── db.py                      # CockroachDB connection + query helpers
+│   ├── ingest.py                  # Bulk-load candidates.jsonl → DB
+│   └── schema.sql                 # Table definitions
+├── react-frontend/
+│   ├── src/
+│   │   ├── App.jsx                # Layout + Redux dispatch wiring
+│   │   ├── store/                 # Redux Toolkit slices (health, rank, ui)
+│   │   ├── theme.js               # MUI dark theme (amber primary)
+│   │   └── components/
+│   │       ├── Header.jsx         # Nav + health status dot
+│   │       ├── Sidebar.jsx        # JD form (build / upload / paste tabs)
+│   │       ├── ResultsPanel.jsx   # Ranked candidate list
+│   │       ├── CandidateCard.jsx  # Compact candidate row
+│   │       ├── CandidateDetail.jsx # Full detail + LLM reasoning
+│   │       ├── SubmitResume.jsx   # 6-step resume submission wizard
+│   │       └── TagInput.jsx       # MUI Autocomplete tag input
+├── notebooks/                     # EDA and pipeline exploration
+├── sandbox/                       # Streamlit demo (HuggingFace Spaces)
 ├── outputs/
-│   └── ranked_candidates.csv      # final submission (100 rows)
-├── notes/
-│   ├── jd_manual_analysis.md      # manual JD decomposition + disqualifier notes
-│   └── portfolio_labels.md        # top-10 portfolio labels (core/stretch/wildcard)
+│   └── ranked_candidates.csv      # Submission output (top 100)
 ├── submission_metadata.yaml
-├── approach.pdf                   # 10-slide deck
-└── requirements.txt
+├── requirements.txt
+└── .env.example
 ```
 
 ---
 
-## Output Format
-
-`outputs/ranked_candidates.csv` — passes `validate_submission.py` exactly:
-
-| Column | Type | Description |
-|--------|------|-------------|
-| `candidate_id` | string | `CAND_XXXXXXX` |
-| `rank` | int | 1–100, unique |
-| `score` | float | non-increasing by rank, range [0.10, 0.99] |
-| `reasoning` | string | 2–3 signals: retrieval depth; trajectory; availability |
-
-Sample rows:
-```
-CAND_0081846,1,0.99,"9 advanced retrieval skills (vector DBs + hybrid search); 6.7y exp, clear upward trajectory at Razorpay; highly responsive, 30d notice"
-CAND_0077337,2,0.957678,"8 advanced retrieval skills (vector DBs + hybrid search); 7.0y exp, clear upward trajectory at Paytm; highly responsive, 60d notice"
-```
-
----
-
-## Validation
+## CLI (Offline Ranking)
 
 ```bash
-# Official hackathon validator
-python data/India_runs_data_and_ai_challenge/validate_submission.py outputs/ranked_candidates.csv
-# → Submission is valid.
+# Rank without the web UI — produces outputs/ranked_candidates.csv
+python rank.py --candidates data/India_runs_data_and_ai_challenge/candidates.jsonl \
+               --out outputs/ranked_candidates.csv
 
-# Full pipeline validation with gold set recall
+# Skip LLM reranker (hybrid scores only)
+python rank.py --no-rerank --candidates ./candidates.jsonl --out ./submission.csv
+
+# Validate output format
+python data/India_runs_data_and_ai_challenge/validate_submission.py outputs/ranked_candidates.csv
+
+# Run pipeline validation against gold set
 python validate_pipeline.py --skip-rerank
-# → Gold top-10 in our top-10: 6/10  (target ≥6) ✓
-# → Gold top-10 in our top-30: 9/10
-# → Gold bottom-5 not in top-30 ✓
 ```
 
 ---
 
-## Limitations
+## Known Limitations
 
-1. **Semantic scores use a placeholder (50.0)** until embeddings are pre-computed. The hybrid scorer is calibrated to work without them — gold recall is 6/10 in top-10 — but real embeddings push this to ~8/10.
-
-2. **No LLM during ranking**. GPT-4o-mini rerank calls happen during pre-computation and are cached. The final rank run is fully offline. If cache is cold, reranking is skipped and hybrid scores are used.
-
-3. **JD is hardcoded as a mock** when `OPENAI_API_KEY` is absent. The mock was built from manual analysis of the JD and matches the key signals well, but a parsed JD would catch edge cases (location preferences, salary constraints, implicit disqualifiers).
-
-4. **100k → 10k hard filter is aggressive** (89.9% drop rate). This is deliberate — all five gold-bottom candidates are removed at this stage, and all gold-top survive. The risk is a strong candidate with an unconventional title being filtered; the `batch_filter` function exposes the reason for every drop for inspection.
-
-5. **No fine-tuning or domain adaptation**. The scoring weights were hand-tuned on a 10-candidate gold set. With 1,000+ labeled pairs, a learned ranker (LambdaMART, ListNet) would outperform the current weighted formula.
-
----
-
-## What I'd Do Next
-
-- **Real embeddings**: run `--precompute` once with an API key; semantic signal is the strongest single predictor once embeddings are live
-- **Learned weights**: collect 500+ recruiter judgements → train a listwise ranker on the same sub-score features
-- **Better trajectory analysis**: the current `trajectory_score` uses seniority deltas from title strings; NER on career descriptions would catch lateral moves that title changes miss
-- **Expand the gold set**: 10 labels is too few to detect overfitting in the weights; target 200+
-- **Sandbox demo**: wrap `pipeline.py` in a Gradio/Streamlit interface for the HuggingFace Spaces link required by the submission spec
+- **Semantic scores default to 50** until embeddings are pre-computed via `python rank.py --precompute`. The hybrid scorer is calibrated to work without them, but real embeddings improve recall.
+- **LLM reasoning requires `OPENAI_API_KEY`**. The `/api/explain` endpoint returns `503` if the key is absent or placeholder.
+- **Hard filter is aggressive** (~89% drop rate on 100k candidates). Deliberate — all gold-bottom candidates are removed here. Risk: unconventional titles for strong candidates may be filtered; every drop includes a reason string for inspection.
+- **Scoring weights are hand-tuned** on a small gold set. A learned ranker (LambdaMART, ListNet) trained on 500+ recruiter judgements would outperform the current weighted formula.

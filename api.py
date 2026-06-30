@@ -1,0 +1,715 @@
+"""
+AI Recruiter — FastAPI backend
+Run: uvicorn api:app --reload --port 8000
+"""
+
+import json
+import os
+import re
+import sys
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Optional
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Security, Depends
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
+
+load_dotenv()
+
+# ---------------------------------------------------------------------------
+# Auth
+# ---------------------------------------------------------------------------
+
+_bearer = HTTPBearer(auto_error=False)
+
+def _require_api_key(
+    creds: Optional[HTTPAuthorizationCredentials] = Security(_bearer),
+):
+    expected = os.getenv("API_KEY", "")
+    if not expected:
+        return  # API_KEY not configured — open access (dev mode)
+    if not creds or creds.credentials != expected:
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
+sys.path.insert(0, str(Path(__file__).parent))
+
+# ---------------------------------------------------------------------------
+# State — no longer pre-loads all candidates.
+# DB path: SQL pre-filter runs at rank-time → only survivors fetched.
+# File fallback: load once at startup (same as before).
+# ---------------------------------------------------------------------------
+
+_STATE: dict = {
+    "source":     None,   # "db" | "file"
+    "candidates": [],     # populated only for file fallback
+    "lookup":     {},     # populated only for file fallback
+    "total":      0,      # total candidates known
+    "ready":      False,
+}
+
+CANDIDATE_PATHS = [
+    Path("data/India_runs_data_and_ai_challenge/candidates.jsonl"),
+    Path("data/candidates.jsonl"),
+    Path("candidates.jsonl"),
+]
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    from db.db import is_available
+
+    if is_available():
+        # DB path: just verify connectivity and count — no bulk load
+        try:
+            import psycopg2
+            from db.db import _get_conn
+            cur = _get_conn().cursor()
+            cur.execute("SELECT COUNT(*) FROM candidates")
+            total = cur.fetchone()[0]
+            cur.close()
+            _STATE["source"] = "db"
+            _STATE["total"]  = total
+            _STATE["ready"]  = True
+            print(f"DB ready — {total:,} candidates (queries run at rank-time)", flush=True)
+        except Exception as e:
+            print(f"DB check failed ({e}), falling back to local file…", flush=True)
+
+    if not _STATE["ready"]:
+        # File fallback: load once
+        for p in CANDIDATE_PATHS:
+            if p.exists():
+                print(f"Loading {p} …", flush=True)
+                t0 = time.time()
+                with open(p) as f:
+                    cands = [json.loads(l) for l in f if l.strip()]
+                _STATE["source"]     = "file"
+                _STATE["candidates"] = cands
+                _STATE["lookup"]     = {c["candidate_id"]: c for c in cands}
+                _STATE["total"]      = len(cands)
+                _STATE["ready"]      = True
+                print(f"Loaded {len(cands):,} candidates from file in {time.time()-t0:.1f}s", flush=True)
+                break
+
+    if not _STATE["ready"]:
+        print("WARNING: no candidate source found — /api/rank will fail", flush=True)
+    yield
+
+
+app = FastAPI(title="AI Recruiter", lifespan=lifespan)
+
+
+# ---------------------------------------------------------------------------
+# Models
+# ---------------------------------------------------------------------------
+
+class JDRequest(BaseModel):
+    title: str = "Senior AI Engineer"
+    must_have_skills: list[str] = []
+    nice_to_have_skills: list[str] = []
+    core_domains: list[str] = ["retrieval", "nlp"]
+    min_years: int = 5
+    max_years: int = 9
+    dealbreaker_company_types: list[str] = ["services"]
+    preferred_locations: list[str] = []
+    max_notice_days: int = 90
+    top_n: int = 100
+
+
+class ExplainRequest(BaseModel):
+    candidate_id: str
+    rank: int
+    scores: dict          # sub-scores from the rank response
+    jd: dict              # full JD payload so the LLM has context
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+@app.get("/", response_class=HTMLResponse)
+async def serve_frontend():
+    p = Path(__file__).parent / "frontend" / "index.html"
+    if p.exists():
+        return p.read_text(encoding="utf-8")
+    return "<h1>frontend/index.html not found</h1>"
+
+
+@app.get("/api/health")
+async def health():
+    return {
+        "ready":             _STATE["ready"],
+        "source":            _STATE["source"],
+        "candidates_loaded": _STATE["total"],
+    }
+
+
+@app.post("/api/explain")
+async def explain_candidate(req: ExplainRequest, _=Depends(_require_api_key)):
+    """
+    Call GPT-4o-mini to produce a rich, fact-grounded explanation of why this
+    candidate ranks where they do against the given JD.
+    Fetches the full profile from DB so the LLM has real detail to reference.
+    """
+    import os
+    from openai import OpenAI
+
+    # Fetch full profile from DB (or file fallback lookup)
+    raw = None
+    try:
+        from db.db import is_available, get_candidate
+        if is_available():
+            raw = get_candidate(req.candidate_id)
+    except Exception:
+        pass
+
+    if raw is None and _STATE.get("lookup"):
+        raw = _STATE["lookup"].get(req.candidate_id)
+
+    if raw is None:
+        raise HTTPException(404, detail="Candidate not found")
+
+    profile  = raw.get("profile", {})
+    skills   = raw.get("skills", [])
+    career   = raw.get("career_history", [])
+    jd       = req.jd
+    scores   = req.scores
+
+    # Build a compact profile summary for the prompt
+    top_skills = ", ".join(
+        f"{s['name']} ({s.get('proficiency','?')}, {s.get('duration_months',0)}mo)"
+        for s in skills[:10]
+    )
+    career_summary = "; ".join(
+        f"{r.get('title','?')} @ {r.get('company','?')} ({r.get('duration_months',0)}mo)"
+        for r in career[:5]
+    )
+
+    prompt = f"""You are a senior technical recruiter evaluating a candidate for a software engineering role.
+
+JOB DESCRIPTION
+Role: {jd.get('title', 'Senior AI Engineer')}
+Must-have skills: {', '.join(jd.get('must_have_skills', []))}
+Nice-to-have skills: {', '.join(jd.get('nice_to_have_skills', []))}
+Experience required: {jd.get('min_years', 5)}–{jd.get('max_years', 9)} years
+Max notice period: {jd.get('max_notice_days', 90)} days
+Core domains: {', '.join(jd.get('core_domains', []))}
+
+CANDIDATE (Rank #{req.rank})
+Title: {profile.get('current_title', '?')}
+Company: {profile.get('current_company', '?')}
+Experience: {profile.get('years_of_experience', '?')} years
+Location: {profile.get('location', '?')}, {profile.get('country', '?')}
+Top skills: {top_skills}
+Career: {career_summary}
+Headline: {profile.get('headline', '')}
+
+ALGORITHMIC SCORES (0–100)
+Skill match: {scores.get('skill_score', '?')}
+Skill depth: {scores.get('skill_depth_score', '?')}
+Experience fit: {scores.get('experience_score', '?')}
+Trajectory: {scores.get('trajectory_score', '?')}
+Domain alignment: {scores.get('domain_score', '?')}
+Quality signals: {scores.get('quality_score', '?')}
+Market demand: {scores.get('demand_score', '?')}
+Overall score: {scores.get('score', '?')}
+
+Write a concise 3–4 sentence recruiter briefing explaining:
+1. What specifically makes this candidate a strong (or weak) fit — reference named skills, companies, and years
+2. One honest concern or gap, if any
+3. A hiring recommendation (strong yes / yes with reservations / pass)
+
+Be specific and factual. Do not use generic praise. Reference the actual skill names and companies."""
+
+    api_key = os.getenv("OPENAI_API_KEY")
+    if not api_key or api_key == "your_openai_key_here":
+        raise HTTPException(503, detail="OPENAI_API_KEY not configured")
+
+    client = OpenAI(api_key=api_key)
+    response = client.chat.completions.create(
+        model="gpt-4o-mini",
+        max_tokens=400,
+        temperature=0.3,
+        messages=[{"role": "user", "content": prompt}],
+    )
+    explanation = response.choices[0].message.content.strip()
+
+    return {"candidate_id": req.candidate_id, "explanation": explanation}
+
+
+@app.post("/api/rank")
+async def rank_candidates(req: JDRequest, _=Depends(_require_api_key)):
+    if not _STATE["ready"]:
+        raise HTTPException(503, detail="No candidate source available")
+    if not req.must_have_skills:
+        raise HTTPException(400, detail="must_have_skills cannot be empty")
+
+    jd = SimpleNamespace(
+        must_have_skills=req.must_have_skills,
+        nice_to_have_skills=req.nice_to_have_skills,
+        core_domains=req.core_domains,
+        min_years=req.min_years,
+        max_years=req.max_years,
+        dealbreaker_company_types=req.dealbreaker_company_types,
+        dealbreaker_backgrounds=[],
+        required_experience_types=[],
+        preferred_locations=req.preferred_locations,
+        max_notice_days=req.max_notice_days,
+        soft_requirements=[],
+    )
+
+    from src.filters.hard_filter import batch_filter
+    from src.scoring import rank_all
+    from src.pipeline import build_reasoning
+
+    t0 = time.time()
+
+    # ── Fetch candidates ──────────────────────────────────────
+    if _STATE["source"] == "db":
+        from db.db import get_prefiltered_candidates
+        # SQL handles: yoe >= min-2, non-ML title exclusion, skill keywords
+        # Python (batch_filter) handles: honeypot date math, services check
+        pre_candidates, total_in_db = get_prefiltered_candidates(
+            min_yoe=max(req.min_years - 2, 0),
+            must_have_skills=req.must_have_skills,
+        )
+        total_input = total_in_db
+        t_fetch = round(time.time() - t0, 1)
+        print(f"DB pre-filter: {len(pre_candidates):,} candidates fetched in {t_fetch}s", flush=True)
+    else:
+        pre_candidates = _STATE["candidates"]
+        total_input    = _STATE["total"]
+
+    # ── Python hard filter (honeypot + services check) ────────
+    survivors, stats = batch_filter(pre_candidates)
+
+    # ── Score survivors ───────────────────────────────────────
+    df = rank_all(survivors, jd, jd_embedding=None, emb_cache=None, verbose=False)
+    elapsed = round(time.time() - t0, 1)
+
+    # ── Build lookup for reasoning ────────────────────────────
+    if _STATE["source"] == "db":
+        lookup = {c["candidate_id"]: c for c in pre_candidates}
+    else:
+        lookup = _STATE["lookup"]
+
+    top_n  = min(max(req.top_n, 1), 100)
+    top_df = df.head(top_n).copy().reset_index(drop=True)
+    top_df["rank"] = top_df.index + 1
+
+    results = []
+    for _, row in top_df.iterrows():
+        cid = str(row["candidate_id"])
+        raw = lookup.get(cid) or {}
+        profile  = raw.get("profile", {})
+        rs       = raw.get("redrob_signals", {})
+        skills   = raw.get("skills", [])
+        edu      = raw.get("education", [])
+        career   = raw.get("career_history", [])
+
+        # Top skills sorted by proficiency tier then endorsements
+        PROF_ORDER = {"expert": 4, "advanced": 3, "intermediate": 2, "beginner": 1}
+        top_skills = sorted(
+            [s for s in skills if s.get("name")],
+            key=lambda s: (PROF_ORDER.get(s.get("proficiency", ""), 0), s.get("endorsements", 0)),
+            reverse=True,
+        )[:8]
+
+        sal = rs.get("expected_salary_range_inr_lpa", {})
+
+        results.append({
+            # ── Identity ──────────────────────────────────────────
+            "rank":               int(row["rank"]),
+            "candidate_id":       cid,
+            "name":               profile.get("anonymized_name", ""),
+            "headline":           profile.get("headline", ""),
+            "summary":            profile.get("summary", ""),
+            "title":              str(row.get("title", "")),
+            "company":            str(row.get("company", "")),
+            "location":           profile.get("location", ""),
+            "country":            str(row.get("country", "")),
+            "industry":           profile.get("current_industry", ""),
+            "company_size":       profile.get("current_company_size", ""),
+            "yoe":                round(float(row.get("yoe", 0)), 1),
+            # ── Scores ────────────────────────────────────────────
+            "score":              round(float(row.get("score", 0)), 1),
+            "skill_score":        round(float(row.get("skill_score", 0)), 1),
+            "skill_depth_score":  round(float(row.get("skill_depth_score", 0)), 1),
+            "experience_score":   round(float(row.get("experience_score", 0)), 1),
+            "domain_score":       round(float(row.get("domain_score", 0)), 1),
+            "trajectory_score":   round(float(row.get("trajectory_score", 0)), 1),
+            "quality_score":      round(float(row.get("quality_score", 0)), 1),
+            "demand_score":       round(float(row.get("demand_score", 0)), 1),
+            "behavioral_score":   round(float(row.get("behavioral_score", 0)), 1),
+            # ── Availability ──────────────────────────────────────
+            "notice_days":        int(row.get("notice_days", 60)),
+            "open_to_work":       bool(row.get("open_to_work", False)),
+            "work_mode":          rs.get("preferred_work_mode", ""),
+            "willing_to_relocate": bool(rs.get("willing_to_relocate", False)),
+            "salary_min":         float(sal.get("min", 0)),
+            "salary_max":         float(sal.get("max", 0)),
+            # ── Contact signals (no real PII in dataset) ──────────
+            "verified_email":     bool(rs.get("verified_email", False)),
+            "verified_phone":     bool(rs.get("verified_phone", False)),
+            "linkedin_connected": bool(rs.get("linkedin_connected", False)),
+            "github_score":       float(rs.get("github_activity_score", -1)),
+            # ── Profile detail ────────────────────────────────────
+            "top_skills":         top_skills,
+            "education":          edu[:3],
+            "career_history":     career[:5],
+            "n_retrieval_adv":    int(row.get("n_retrieval_adv", 0)),
+            "trajectory_pattern": str(row.get("trajectory_pattern", "flat")),
+            "reasoning":          build_reasoning(row, raw) if raw else "",
+        })
+
+    # ── Persist run ───────────────────────────────────────────
+    run_id = None
+    try:
+        from db.db import is_available, save_ranked_run
+        if is_available():
+            run_id = save_ranked_run(
+                jd_title=req.title,
+                jd_payload=req.model_dump(),
+                results=results,
+                survivors=len(survivors),
+                total_input=total_input,
+                elapsed_seconds=elapsed,
+            )
+    except Exception:
+        pass
+
+    return {
+        "run_id":          run_id,
+        "elapsed_seconds": elapsed,
+        "total_input":     total_input,
+        "survivors":       len(survivors),
+        "returned":        len(results),
+        "filter_summary":  str(stats),
+        "results":         results,
+    }
+
+
+@app.post("/api/candidates", status_code=201)
+async def submit_candidate(payload: dict, _=Depends(_require_api_key)):
+    """
+    Accept a candidate submission from the resume form.
+    Validates required fields, fills in system-default redrob_signals,
+    inserts into CockroachDB, and returns the generated candidate_id.
+    """
+    import uuid
+    from datetime import date
+
+    # Required profile fields
+    profile = payload.get("profile", {})
+    required = ["current_title", "years_of_experience", "country"]
+    missing = [f for f in required if not profile.get(f)]
+    if missing:
+        raise HTTPException(400, detail=f"Missing required fields: {missing}")
+
+    # Generate a stable candidate_id
+    candidate_id = "CAND_" + uuid.uuid4().hex[:8].upper()
+    today = date.today().isoformat()
+
+    # Compute completeness before building redrob_signals
+    completeness_score, completeness_breakdown = _compute_completeness(payload)
+
+    # System-default redrob_signals (platform would populate these over time)
+    submitted_signals = payload.get("redrob_signals", {})
+    redrob_signals = {
+        "profile_completeness_score": completeness_score,
+        "signup_date":                today,
+        "last_active_date":           today,
+        "open_to_work_flag":          submitted_signals.get("open_to_work_flag", True),
+        "profile_views_received_30d": 0,
+        "applications_submitted_30d": 0,
+        "recruiter_response_rate":    0.5,
+        "avg_response_time_hours":    24.0,
+        "skill_assessment_scores":    {},
+        "connection_count":           0,
+        "endorsements_received":      sum(s.get("endorsements", 0) for s in payload.get("skills", [])),
+        "notice_period_days":         submitted_signals.get("notice_period_days", 60),
+        "expected_salary_range_inr_lpa": submitted_signals.get("expected_salary_range_inr_lpa", {"min": 0, "max": 0}),
+        "preferred_work_mode":        submitted_signals.get("preferred_work_mode", "hybrid"),
+        "willing_to_relocate":        submitted_signals.get("willing_to_relocate", False),
+        "github_activity_score":      submitted_signals.get("github_activity_score", -1),
+        "search_appearance_30d":      0,
+        "saved_by_recruiters_30d":    0,
+        "interview_completion_rate":  0.8,
+        "offer_acceptance_rate":      -1,  # no prior offers yet
+        "verified_email":             False,
+        "verified_phone":             False,
+        "linkedin_connected":         submitted_signals.get("linkedin_connected", False),
+    }
+
+    doc = {
+        "candidate_id":   candidate_id,
+        "profile":        profile,
+        "career_history": payload.get("career_history", []),
+        "education":      payload.get("education", []),
+        "skills":         payload.get("skills", []),
+        "certifications": payload.get("certifications", []),
+        "languages":      payload.get("languages", []),
+        "redrob_signals": redrob_signals,
+    }
+
+    try:
+        from db.db import is_available, _get_conn
+        import psycopg2.extras
+
+        if not is_available():
+            raise HTTPException(503, detail="Database not available")
+
+        conn = _get_conn()
+        cur  = conn.cursor()
+        p = doc["profile"]
+        psycopg2.extras.execute_values(cur, """
+            INSERT INTO candidates (
+                candidate_id, anonymized_name, current_title, current_company, country, location,
+                years_of_experience, current_industry, headline,
+                profile, career_history, education, skills,
+                certifications, languages, redrob_signals
+            ) VALUES %s
+            ON CONFLICT (candidate_id) DO NOTHING
+        """, [(
+            candidate_id,
+            p.get("anonymized_name", ""),
+            p.get("current_title", ""),
+            p.get("current_company", ""),
+            p.get("country", ""),
+            p.get("location", ""),
+            p.get("years_of_experience"),
+            p.get("current_industry", ""),
+            p.get("headline", ""),
+            json.dumps(p),
+            json.dumps(doc["career_history"]),
+            json.dumps(doc["education"]),
+            json.dumps(doc["skills"]),
+            json.dumps(doc["certifications"]),
+            json.dumps(doc["languages"]),
+            json.dumps(redrob_signals),
+        )])
+        conn.commit()
+        cur.close()
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(500, detail=f"DB insert failed: {e}")
+
+    return {
+        "candidate_id":          candidate_id,
+        "message":               "Profile submitted successfully",
+        "completeness_score":    completeness_score,
+        "completeness_breakdown": completeness_breakdown,
+    }
+
+
+def _compute_completeness(payload: dict) -> tuple[float, dict]:
+    """
+    Granular profile completeness — 0 to 100.
+    Returns (score, breakdown_dict) so the response can explain what's missing.
+
+    Sections and max points:
+      profile basics     — 25 pts  (title, summary length, headline, location, company)
+      skills             — 25 pts  (count, proficiency detail, duration)
+      career history     — 25 pts  (count, descriptions, duration filled)
+      education          — 10 pts  (count, field, grade)
+      extra              — 10 pts  (certifications, languages, LinkedIn, GitHub)
+      preferences        — 5 pts   (notice, salary, work mode)
+    Total max: 100
+    """
+    p    = payload.get("profile", {})
+    sk   = payload.get("skills", [])
+    ch   = payload.get("career_history", [])
+    edu  = payload.get("education", [])
+    certs = payload.get("certifications", [])
+    langs = payload.get("languages", [])
+    rs   = payload.get("redrob_signals", {})
+    breakdown = {}
+
+    # ── Profile basics (25 pts) ──────────────────────────────
+    pts = 0.0
+    if p.get("current_title"):        pts += 5
+    summary = p.get("summary", "")
+    if len(summary) >= 200:           pts += 8   # detailed summary
+    elif len(summary) >= 80:          pts += 4   # short summary
+    if p.get("headline"):             pts += 4
+    if p.get("location"):             pts += 4
+    if p.get("current_company"):      pts += 4
+    breakdown["profile_basics"] = {"earned": round(pts), "max": 25}
+
+    total = pts
+
+    # ── Skills (25 pts) ──────────────────────────────────────
+    pts = 0.0
+    n_skills = len([s for s in sk if s.get("name", "").strip()])
+    if n_skills >= 10:                pts += 8
+    elif n_skills >= 5:               pts += 5
+    elif n_skills >= 1:               pts += 2
+    # Skills with duration filled
+    with_duration = sum(1 for s in sk if s.get("duration_months", 0) > 0)
+    if with_duration >= 5:            pts += 7
+    elif with_duration >= 2:          pts += 4
+    # Skills with advanced/expert proficiency
+    adv_count = sum(1 for s in sk if s.get("proficiency") in ("advanced", "expert"))
+    if adv_count >= 3:                pts += 6
+    elif adv_count >= 1:              pts += 3
+    # Endorsements present
+    with_endorsements = sum(1 for s in sk if s.get("endorsements", 0) > 0)
+    if with_endorsements >= 3:        pts += 4
+    elif with_endorsements >= 1:      pts += 2
+    breakdown["skills"] = {"earned": round(pts), "max": 25}
+    total += pts
+
+    # ── Career history (25 pts) ──────────────────────────────
+    pts = 0.0
+    valid_roles = [r for r in ch if r.get("company", "").strip()]
+    n_roles = len(valid_roles)
+    if n_roles >= 3:                  pts += 8
+    elif n_roles >= 2:                pts += 5
+    elif n_roles >= 1:                pts += 2
+    # Roles with descriptions
+    with_desc = sum(1 for r in valid_roles if len(r.get("description", "")) >= 80)
+    if with_desc >= 2:                pts += 9
+    elif with_desc >= 1:              pts += 5
+    # Roles with dates + duration
+    with_dates = sum(1 for r in valid_roles if r.get("start_date") and r.get("duration_months", 0) > 0)
+    if with_dates >= 2:               pts += 8
+    elif with_dates >= 1:             pts += 4
+    breakdown["career_history"] = {"earned": round(pts), "max": 25}
+    total += pts
+
+    # ── Education (10 pts) ───────────────────────────────────
+    pts = 0.0
+    valid_edu = [e for e in edu if e.get("institution", "").strip()]
+    if valid_edu:                     pts += 4
+    if any(e.get("field_of_study") for e in valid_edu): pts += 3
+    if any(e.get("grade") for e in valid_edu):          pts += 3
+    breakdown["education"] = {"earned": round(pts), "max": 10}
+    total += pts
+
+    # ── Extra (10 pts) ───────────────────────────────────────
+    pts = 0.0
+    if certs:                         pts += 3
+    if langs:                         pts += 2
+    if rs.get("linkedin_connected"):  pts += 3
+    if rs.get("github_activity_score", -1) >= 0: pts += 2
+    breakdown["extra"] = {"earned": round(pts), "max": 10}
+    total += pts
+
+    # ── Preferences (5 pts) ──────────────────────────────────
+    pts = 0.0
+    if rs.get("notice_period_days"):  pts += 2
+    sal = rs.get("expected_salary_range_inr_lpa", {})
+    if sal.get("min") or sal.get("max"): pts += 2
+    if rs.get("preferred_work_mode"): pts += 1
+    breakdown["preferences"] = {"earned": round(pts), "max": 5}
+    total += pts
+
+    final = round(min(total, 100.0), 1)
+    breakdown["total"] = final
+    return final, breakdown
+
+
+@app.get("/api/runs")
+async def list_runs(_=Depends(_require_api_key)):
+    try:
+        from db.db import is_available, get_recent_runs
+        if is_available():
+            return {"runs": get_recent_runs(20)}
+    except Exception:
+        pass
+    return {"runs": []}
+
+
+@app.post("/api/parse-jd")
+async def parse_jd(file: Optional[UploadFile] = File(None), text: str = Form(""), _=Depends(_require_api_key)):
+    raw_text = text
+
+    if file and file.filename:
+        content = await file.read()
+        fname   = file.filename.lower()
+        if fname.endswith(".docx"):
+            import subprocess, tempfile, os
+            with tempfile.NamedTemporaryFile(suffix=".docx", delete=False) as tmp:
+                tmp.write(content)
+                tmp_path = tmp.name
+            try:
+                r = subprocess.run(
+                    ["textutil", "-convert", "txt", "-stdout", tmp_path],
+                    capture_output=True, text=True, timeout=10,
+                )
+                raw_text = r.stdout if r.returncode == 0 else content.decode("utf-8", errors="ignore")
+            except Exception:
+                raw_text = content.decode("utf-8", errors="ignore")
+            finally:
+                try: os.unlink(tmp_path)
+                except Exception: pass
+        else:
+            raw_text = content.decode("utf-8", errors="ignore")
+
+    return _parse_jd_text(raw_text)
+
+
+# ---------------------------------------------------------------------------
+# JD text parser
+# ---------------------------------------------------------------------------
+
+_MUST_POOL = [
+    "embeddings", "retrieval", "vector database", "vector db", "faiss", "pinecone",
+    "weaviate", "qdrant", "milvus", "pgvector", "chroma", "elasticsearch", "opensearch",
+    "semantic search", "dense retrieval", "hybrid search", "bm25", "information retrieval",
+    "sentence transformers", "learning to rank", "reranking", "reranker", "ndcg", "mrr",
+    "python", "bi-encoder", "cross-encoder",
+]
+_NICE_POOL = [
+    "langchain", "llamaindex", "colbert", "splade", "lora", "qlora", "peft",
+    "pytorch", "tensorflow", "huggingface", "mlflow", "airflow", "spark",
+    "distributed", "open source", "kubernetes", "docker",
+]
+_DOMAIN_POOL = {
+    "retrieval": ["retrieval", "search", "ranking", "recommendation", "vector"],
+    "nlp":       ["nlp", "natural language", "bert", "transformer", "language model"],
+    "cv":        ["computer vision", "image classification", "object detection"],
+    "speech":    ["speech", "asr", "tts"],
+    "data_eng":  ["data pipeline", "etl", "airflow", "spark", "kafka"],
+}
+
+
+def _parse_jd_text(text: str) -> dict:
+    tl = text.lower()
+
+    min_y, max_y = 5, 9
+    for pat in [r"(\d+)\s*[\-–]\s*(\d+)\s+years?", r"(\d+)\+\s+years?"]:
+        m = re.search(pat, tl)
+        if m:
+            min_y = int(m.group(1))
+            max_y = int(m.group(2)) if len(m.groups()) >= 2 else min_y + 4
+            break
+
+    must    = [s for s in _MUST_POOL if s in tl]
+    nice    = [s for s in _NICE_POOL  if s in tl]
+    domains = [d for d, kws in _DOMAIN_POOL.items() if any(k in tl for k in kws)]
+    if not domains:
+        domains = ["retrieval", "nlp"]
+
+    notice = 60
+    nm = re.search(r"(\d+)\s*-?\s*day[s]?\s+notice", tl)
+    if nm:
+        notice = int(nm.group(1))
+
+    disq_types = []
+    if any(w in tl for w in ["tcs", "infosys", "wipro", "accenture", "cognizant", "services only"]):
+        disq_types = ["services"]
+
+    return {
+        "min_years":                 min_y,
+        "max_years":                 max_y,
+        "must_have_skills":          must,
+        "nice_to_have_skills":       nice,
+        "core_domains":              domains,
+        "max_notice_days":           notice,
+        "dealbreaker_company_types": disq_types,
+    }

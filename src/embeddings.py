@@ -16,7 +16,7 @@ import pickle
 from pathlib import Path
 from typing import Optional
 
-from src.utils.llm import get_embedding
+from src.utils.llm import get_embedding, batch_embed_texts
 
 CACHE_DIR = Path(__file__).parent.parent / "cache"
 EMB_CACHE_PATH = CACHE_DIR / "candidate_embeddings.pkl"
@@ -160,11 +160,11 @@ def compute_candidate_embeddings(
     verbose: bool = True,
 ) -> dict[str, list[float]]:
     """
-    Compute embeddings for all candidates. Skips already-cached candidates.
-    Returns the full cache dict (candidate_id → embedding).
+    Compute embeddings for all candidates using batched API calls.
+    Skips already-cached candidates. Returns candidate_id → embedding dict.
 
-    Uses llm.py's per-item caching via get_embedding(), and additionally
-    maintains a flat candidate_id → embedding dict for fast lookup during scoring.
+    One API call per batch_size texts (default 100), so 500 candidates → 5 API calls
+    instead of 500 sequential calls.
     """
     cache = load_candidate_embeddings()
     to_compute = [c for c in candidates if c["candidate_id"] not in cache]
@@ -172,17 +172,24 @@ def compute_candidate_embeddings(
     if verbose:
         print(f"Embedding: {len(cache)} already cached, {len(to_compute)} to compute")
 
-    for i, raw in enumerate(to_compute):
-        cid = raw["candidate_id"]
-        text = build_candidate_text(raw)
-        emb = get_embedding(text, model=model)
+    if not to_compute:
+        return cache
+
+    ids = [c["candidate_id"] for c in to_compute]
+    texts = [build_candidate_text(c) for c in to_compute]
+
+    if verbose:
+        n_batches = math.ceil(len(texts) / batch_size)
+        print(f"  {len(texts)} candidates → {n_batches} API batch call(s) of up to {batch_size}")
+
+    embeddings = batch_embed_texts(texts, model=model, batch_size=batch_size)
+
+    for cid, emb in zip(ids, embeddings):
         cache[cid] = emb
 
-        if verbose and (i + 1) % batch_size == 0:
-            pct = (i + 1) / len(to_compute) * 100
-            print(f"  {i+1}/{len(to_compute)} ({pct:.0f}%)")
-
     save_candidate_embeddings(cache)
+    if verbose:
+        print(f"  Saved {len(cache)} embeddings to cache")
     return cache
 
 
