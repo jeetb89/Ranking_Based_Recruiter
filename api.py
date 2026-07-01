@@ -155,23 +155,6 @@ class ExplainRequest(BaseModel):
 # Routes
 # ---------------------------------------------------------------------------
 
-@app.get("/")
-@app.get("/{full_path:path}")
-async def serve_spa(full_path: str = ""):
-    # Serve any static file that exists (favicon, icons, etc.)
-    if full_path:
-        candidate = _DIST / full_path
-        if candidate.exists() and candidate.is_file():
-            from fastapi.responses import FileResponse
-            return FileResponse(str(candidate))
-    # Fall back to index.html for all SPA routes
-    index = _DIST / "index.html"
-    if index.exists():
-        from fastapi.responses import FileResponse
-        return FileResponse(str(index))
-    return HTMLResponse("<h1>Frontend not built — run: cd react-frontend && npm run build</h1>", status_code=503)
-
-
 @app.get("/api/health")
 async def health():
     return {
@@ -747,3 +730,22 @@ def _parse_jd_text(text: str) -> dict:
         "max_notice_days":           notice,
         "dealbreaker_company_types": disq_types,
     }
+
+
+# ---------------------------------------------------------------------------
+# SPA catch-all — MUST be last so /api/* routes take priority
+# ---------------------------------------------------------------------------
+
+@app.get("/")
+@app.get("/{full_path:path}")
+async def serve_spa(full_path: str = ""):
+    if full_path:
+        candidate = _DIST / full_path
+        if candidate.exists() and candidate.is_file():
+            from fastapi.responses import FileResponse
+            return FileResponse(str(candidate))
+    index = _DIST / "index.html"
+    if index.exists():
+        from fastapi.responses import FileResponse
+        return FileResponse(str(index))
+    return HTMLResponse("<h1>Frontend not built — run: cd react-frontend && npm run build</h1>", status_code=503)
