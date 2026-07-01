@@ -36,7 +36,7 @@ export default function Header({ health, page, onPageChange }) {
         <Box sx={{ display: 'flex', gap: 0.5, ml: 2.5 }}>
           {[
             { id: 'rank',   label: 'Rank Candidates' },
-            { id: 'submit', label: 'Submit Resume'   },
+            { id: 'submit', label: 'Submit Application' },
           ].map(({ id, label }) => (
             <Button
               key={id}

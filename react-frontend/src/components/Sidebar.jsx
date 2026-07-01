@@ -8,7 +8,7 @@ import Slider from '@mui/material/Slider'
 import FormControlLabel from '@mui/material/FormControlLabel'
 import Checkbox from '@mui/material/Checkbox'
 import Button from '@mui/material/Button'
-import Divider from '@mui/material/Divider'
+import Alert from '@mui/material/Alert'
 import TagInput from './TagInput'
 
 const DEFAULT_MUST = [
@@ -44,6 +44,9 @@ export default function Sidebar({ onRank, onParseJD, loading }) {
   const fileRef = useRef()
 
   const [pasteText,  setPasteText]  = useState('')
+  const [parsing,    setParsing]    = useState(false)
+  const [parseError, setParseError] = useState(null)
+  const [parsedInfo, setParsedInfo] = useState(null)
 
   function toggleDomain(val) {
     setDomains(d => d.includes(val) ? d.filter(x => x !== val) : [...d, val])
@@ -81,22 +84,38 @@ export default function Sidebar({ onRank, onParseJD, loading }) {
     onRank(buildPayload())
   }
 
+  async function runParse(fd) {
+    setParseError(null)
+    setParsedInfo(null)
+    setParsing(true)
+    try {
+      const parsed = await onParseJD(fd)
+      applyParsed(parsed)
+      setParsedInfo({
+        skills: parsed.must_have_skills?.length ?? 0,
+        years:  parsed.min_years && parsed.max_years ? `${parsed.min_years}–${parsed.max_years}` : null,
+        domains: parsed.core_domains?.length ?? 0,
+      })
+      setTab(0)
+    } catch (e) {
+      setParseError(e.message || 'Parse failed — check the file or text and try again')
+    } finally {
+      setParsing(false)
+    }
+  }
+
   async function handleUploadParse() {
-    if (!file) return
+    if (!file || parsing) return
     const fd = new FormData()
     fd.append('file', file)
-    const parsed = await onParseJD(fd)
-    applyParsed(parsed)
-    setTab(0)
+    await runParse(fd)
   }
 
   async function handlePasteParse() {
-    if (!pasteText.trim()) return
+    if (!pasteText.trim() || parsing) return
     const fd = new FormData()
     fd.append('text', pasteText)
-    const parsed = await onParseJD(fd)
-    applyParsed(parsed)
-    setTab(0)
+    await runParse(fd)
   }
 
   return (
@@ -135,6 +154,18 @@ export default function Sidebar({ onRank, onParseJD, loading }) {
           onSubmit={handleFormSubmit}
           sx={{ flex: 1, overflowY: 'auto', p: 2.5, display: 'flex', flexDirection: 'column', gap: 2.5 }}
         >
+          {parsedInfo && (
+            <Alert
+              severity="success"
+              onClose={() => setParsedInfo(null)}
+              sx={{ fontSize: 11, py: 0.5 }}
+            >
+              Parsed: <strong>{parsedInfo.skills} skills</strong>
+              {parsedInfo.years  && <>, <strong>{parsedInfo.years}y</strong> exp range</>}
+              {parsedInfo.domains > 0 && <>, <strong>{parsedInfo.domains} domains</strong></>}
+              {' '}— form updated
+            </Alert>
+          )}
           <Section label="Role Basics">
             <TextField
               label="Job Title"
@@ -287,14 +318,19 @@ export default function Sidebar({ onRank, onParseJD, loading }) {
               The file will be parsed to extract skills, experience range, and domains. Fields will auto-fill in Build Form.
             </Typography>
           </Section>
+          {parseError && (
+            <Alert severity="error" onClose={() => setParseError(null)} sx={{ fontSize: 11, py: 0.5 }}>
+              {parseError}
+            </Alert>
+          )}
           <Button
             variant="contained"
-            disabled={!file || loading}
+            disabled={!file || parsing}
             onClick={handleUploadParse}
             fullWidth
             sx={{ mt: 'auto', py: 1.25, fontSize: 12, fontWeight: 700 }}
           >
-            {loading ? 'Parsing…' : '▶ Parse & Fill Form'}
+            {parsing ? 'Parsing…' : '▶ Parse & Fill Form'}
           </Button>
         </Box>
       )}
@@ -316,14 +352,19 @@ export default function Sidebar({ onRank, onParseJD, loading }) {
               Fields will be extracted and auto-filled in Build Form.
             </Typography>
           </Section>
+          {parseError && (
+            <Alert severity="error" onClose={() => setParseError(null)} sx={{ fontSize: 11, py: 0.5 }}>
+              {parseError}
+            </Alert>
+          )}
           <Button
             variant="contained"
-            disabled={!pasteText.trim() || loading}
+            disabled={!pasteText.trim() || parsing}
             onClick={handlePasteParse}
             fullWidth
             sx={{ mt: 'auto', py: 1.25, fontSize: 12, fontWeight: 700 }}
           >
-            {loading ? 'Parsing…' : '▶ Parse & Fill Form'}
+            {parsing ? 'Parsing…' : '▶ Parse & Fill Form'}
           </Button>
         </Box>
       )}

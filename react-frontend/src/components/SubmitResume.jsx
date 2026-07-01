@@ -492,7 +492,7 @@ function SuccessScreen({ result, onReset }) {
           ✓
         </Box>
         <Box>
-          <Typography variant="h6" sx={{ fontWeight: 700, mb: 0.5 }}>Profile Submitted</Typography>
+          <Typography variant="h6" sx={{ fontWeight: 700, mb: 0.5 }}>Application Submitted</Typography>
           <Typography sx={{ fontFamily: 'monospace', fontSize: 12, color: 'text.secondary' }}>
             ID: <Box component="span" sx={{ color: 'primary.main' }}>{result.candidate_id}</Box>
           </Typography>
@@ -526,7 +526,7 @@ function SuccessScreen({ result, onReset }) {
         <Typography sx={{ fontSize: 12, color: 'text.disabled', lineHeight: 1.7 }}>
           Your profile is now in the database and will appear in future ranking runs.
         </Typography>
-        <Button variant="contained" onClick={onReset}>Submit Another</Button>
+        <Button variant="contained" onClick={onReset}>Submit Another Application</Button>
       </Paper>
     </Box>
   )
