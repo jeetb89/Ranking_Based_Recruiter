@@ -102,12 +102,26 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="AI Recruiter", lifespan=lifespan)
 
 from fastapi.middleware.cors import CORSMiddleware
+
+_ALLOWED_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],      # tighten to your Vercel/frontend URL in production
+    allow_origins=_ALLOWED_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# ---------------------------------------------------------------------------
+# Static frontend — serves react-frontend/dist/ when built
+# ---------------------------------------------------------------------------
+
+from fastapi.staticfiles import StaticFiles
+
+_DIST = Path(__file__).parent / "react-frontend" / "dist"
+
+if _DIST.exists():
+    app.mount("/assets", StaticFiles(directory=str(_DIST / "assets")), name="assets")
 
 
 # ---------------------------------------------------------------------------
@@ -138,12 +152,21 @@ class ExplainRequest(BaseModel):
 # Routes
 # ---------------------------------------------------------------------------
 
-@app.get("/", response_class=HTMLResponse)
-async def serve_frontend():
-    p = Path(__file__).parent / "frontend" / "index.html"
-    if p.exists():
-        return p.read_text(encoding="utf-8")
-    return "<h1>frontend/index.html not found</h1>"
+@app.get("/")
+@app.get("/{full_path:path}")
+async def serve_spa(full_path: str = ""):
+    # Serve any static file that exists (favicon, icons, etc.)
+    if full_path:
+        candidate = _DIST / full_path
+        if candidate.exists() and candidate.is_file():
+            from fastapi.responses import FileResponse
+            return FileResponse(str(candidate))
+    # Fall back to index.html for all SPA routes
+    index = _DIST / "index.html"
+    if index.exists():
+        from fastapi.responses import FileResponse
+        return FileResponse(str(index))
+    return HTMLResponse("<h1>Frontend not built — run: cd react-frontend && npm run build</h1>", status_code=503)
 
 
 @app.get("/api/health")
