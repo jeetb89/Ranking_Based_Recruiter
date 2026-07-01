@@ -1,9 +1,10 @@
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit'
+import { apiFetch } from '../api'
 
 export const rankCandidates = createAsyncThunk(
   'rank/rankCandidates',
   async (payload, { rejectWithValue }) => {
-    const r = await fetch('/api/rank', {
+    const r = await apiFetch('/api/rank', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

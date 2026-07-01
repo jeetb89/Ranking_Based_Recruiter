@@ -1,7 +1,8 @@
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit'
+import { apiFetch } from '../api'
 
 export const pollHealth = createAsyncThunk('health/poll', async () => {
-  const r = await fetch('/api/health')
+  const r = await apiFetch('/api/health')
   if (!r.ok) throw new Error('health check failed')
   return r.json()
 })

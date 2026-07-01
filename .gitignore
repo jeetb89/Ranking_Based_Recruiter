@@ -37,8 +37,7 @@ outputs/*
 # Frontend build artifacts
 react-frontend/dist/
 react-frontend/.env
-react-frontend/.env.local
-react-frontend/.env.*.local
+react-frontend/.env.*
 
 # Logs
 *.log

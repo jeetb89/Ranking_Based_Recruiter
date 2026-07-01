@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { apiFetch } from '../api'
 import Box from '@mui/material/Box'
 import Paper from '@mui/material/Paper'
 import Typography from '@mui/material/Typography'
@@ -37,7 +38,7 @@ export default function CandidateDetail({ candidate: c, jd, onBack }) {
     const controller = new AbortController()
     async function fetchExplanation() {
       try {
-        const r = await fetch('/api/explain', {
+        const r = await apiFetch('/api/explain', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { apiFetch } from '../api'
 import Box from '@mui/material/Box'
 import Paper from '@mui/material/Paper'
 import Stepper from '@mui/material/Stepper'
@@ -124,7 +125,7 @@ export default function SubmitResume() {
           },
         },
       }
-      const r = await fetch('/api/candidates', {
+      const r = await apiFetch('/api/candidates', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),

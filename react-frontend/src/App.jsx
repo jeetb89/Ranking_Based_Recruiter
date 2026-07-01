@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import Box from '@mui/material/Box'
 
+import { apiFetch } from './api'
 import { pollHealth }                          from './store/healthSlice'
 import { rankCandidates, setSelectedCandidate, clearSelection } from './store/rankSlice'
 import { setPage }                             from './store/uiSlice'
@@ -31,7 +32,7 @@ export default function App() {
   }
 
   async function handleParseJD(formData) {
-    const r = await fetch('/api/parse-jd', { method: 'POST', body: formData })
+    const r = await apiFetch('/api/parse-jd', { method: 'POST', body: formData })
     if (!r.ok) throw new Error('Parse failed')
     return r.json()
   }

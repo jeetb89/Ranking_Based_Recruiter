@@ -101,6 +101,14 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="AI Recruiter", lifespan=lifespan)
 
+from fastapi.middleware.cors import CORSMiddleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],      # tighten to your Vercel/frontend URL in production
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 
 # ---------------------------------------------------------------------------
 # Models
