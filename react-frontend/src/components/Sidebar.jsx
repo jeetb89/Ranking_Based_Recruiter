@@ -175,12 +175,14 @@ export default function Sidebar({ onRank, onParseJD, loading }) {
   }
 
   function applyParsed(parsed) {
+    if (parsed.title?.trim())               setTitle(parsed.title.trim())
     if (parsed.must_have_skills?.length)    setMustSkills(parsed.must_have_skills)
     if (parsed.nice_to_have_skills?.length) setNiceSkills(parsed.nice_to_have_skills)
     if (parsed.min_years)                   setMinYears(parsed.min_years)
     if (parsed.max_years)                   setMaxYears(parsed.max_years)
     if (parsed.max_notice_days)             setNotice(parsed.max_notice_days)
     if (parsed.core_domains?.length)        setDomains(parsed.core_domains)
+    if (parsed.preferred_locations?.length) setLocations(parsed.preferred_locations)
     setActivePreset(null)
   }
 
@@ -198,7 +200,9 @@ export default function Sidebar({ onRank, onParseJD, loading }) {
       const parsed = await onParseJD(fd)
       applyParsed(parsed)
       setParsedInfo({
+        title:   parsed.title?.trim() || null,
         skills:  parsed.must_have_skills?.length ?? 0,
+        nice:    parsed.nice_to_have_skills?.length ?? 0,
         years:   parsed.min_years && parsed.max_years ? `${parsed.min_years}–${parsed.max_years}` : null,
         domains: parsed.core_domains?.length ?? 0,
       })
@@ -306,10 +310,12 @@ export default function Sidebar({ onRank, onParseJD, loading }) {
               onClose={() => setParsedInfo(null)}
               sx={{ fontSize: 11, py: 0.5 }}
             >
-              Parsed: <strong>{parsedInfo.skills} skills</strong>
-              {parsedInfo.years   && <>, <strong>{parsedInfo.years}y</strong> range</>}
+              {parsedInfo.title && <><strong>{parsedInfo.title}</strong> — </>}
+              <strong>{parsedInfo.skills} must-have</strong>
+              {parsedInfo.nice > 0 && <>, <strong>{parsedInfo.nice} nice-to-have</strong></>}
+              {parsedInfo.years && <> skills, <strong>{parsedInfo.years}y</strong> exp</>}
               {parsedInfo.domains > 0 && <>, <strong>{parsedInfo.domains} domains</strong></>}
-              {' '}— form updated
+              {' '}— form filled
             </Alert>
           )}
 

@@ -727,33 +727,54 @@ async def parse_jd(file: Optional[UploadFile] = File(None), text: str = Form("")
 
 
 # ---------------------------------------------------------------------------
-# JD text parser
+# JD text parser — LLM-powered with regex fallback
 # ---------------------------------------------------------------------------
 
-_MUST_POOL = [
-    "embeddings", "retrieval", "vector database", "vector db", "faiss", "pinecone",
-    "weaviate", "qdrant", "milvus", "pgvector", "chroma", "elasticsearch", "opensearch",
-    "semantic search", "dense retrieval", "hybrid search", "bm25", "information retrieval",
-    "sentence transformers", "learning to rank", "reranking", "reranker", "ndcg", "mrr",
-    "python", "bi-encoder", "cross-encoder",
-]
-_NICE_POOL = [
-    "langchain", "llamaindex", "colbert", "splade", "lora", "qlora", "peft",
-    "pytorch", "tensorflow", "huggingface", "mlflow", "airflow", "spark",
-    "distributed", "open source", "kubernetes", "docker",
-]
-_DOMAIN_POOL = {
+_JD_PARSE_PROMPT = """\
+You are an expert technical recruiter. Extract structured information from the job description below.
+
+Return ONLY valid JSON with exactly these keys (no markdown, no explanation):
+
+{{
+  "title": "<job title, e.g. Senior ML Engineer>",
+  "must_have_skills": ["skill1", "skill2", ...],
+  "nice_to_have_skills": ["skill1", "skill2", ...],
+  "core_domains": ["<one or more of: retrieval, nlp, cv, speech, data_eng>"],
+  "min_years": <integer>,
+  "max_years": <integer>,
+  "max_notice_days": <integer, default 60>,
+  "preferred_locations": ["city or country if mentioned", ...],
+  "dealbreaker_company_types": ["services" if pure IT services background is disqualifying, else []],
+  "dealbreaker_backgrounds": ["management" if IC-only role, "academia" if pure academia is disqualifying, else []]
+}}
+
+Rules:
+- must_have_skills: concrete tools, languages, frameworks explicitly required — not soft skills
+- nice_to_have_skills: explicitly listed as preferred/bonus/plus — not inferred
+- core_domains: choose from exactly [retrieval, nlp, cv, speech, data_eng] based on what the role primarily works on
+- min_years / max_years: extract from "X-Y years" or "X+ years" patterns; default 5/9 if absent
+- max_notice_days: extract from "X day notice" or "immediate joiner"; default 60
+- preferred_locations: only if the JD explicitly names a city/country/region as required or preferred
+- dealbreaker_company_types: include "services" only if the JD explicitly disqualifies pure IT services backgrounds
+- dealbreaker_backgrounds: include "management" only if role is explicitly IC-only; include "academia" only if pure academia background is explicitly disqualifying
+
+JOB DESCRIPTION:
+---
+{text}
+---"""
+
+_DOMAIN_POOL_FALLBACK = {
     "retrieval": ["retrieval", "search", "ranking", "recommendation", "vector"],
-    "nlp":       ["nlp", "natural language", "bert", "transformer", "language model"],
-    "cv":        ["computer vision", "image classification", "object detection"],
-    "speech":    ["speech", "asr", "tts"],
-    "data_eng":  ["data pipeline", "etl", "airflow", "spark", "kafka"],
+    "nlp":       ["nlp", "natural language", "bert", "transformer", "language model", "llm"],
+    "cv":        ["computer vision", "image classification", "object detection", "opencv"],
+    "speech":    ["speech", "asr", "tts", "audio"],
+    "data_eng":  ["data pipeline", "etl", "airflow", "spark", "kafka", "dbt"],
 }
 
 
-def _parse_jd_text(text: str) -> dict:
+def _parse_jd_text_regex(text: str) -> dict:
+    """Fast regex+keyword fallback — used when OpenAI is unavailable."""
     tl = text.lower()
-
     min_y, max_y = 5, 9
     for pat in [r"(\d+)\s*[\-–]\s*(\d+)\s+years?", r"(\d+)\+\s+years?"]:
         m = re.search(pat, tl)
@@ -762,9 +783,18 @@ def _parse_jd_text(text: str) -> dict:
             max_y = int(m.group(2)) if len(m.groups()) >= 2 else min_y + 4
             break
 
-    must    = [s for s in _MUST_POOL if s in tl]
-    nice    = [s for s in _NICE_POOL  if s in tl]
-    domains = [d for d, kws in _DOMAIN_POOL.items() if any(k in tl for k in kws)]
+    # Extract skills: any word/phrase in title-case or adjacent to keywords
+    words = re.findall(r"[A-Za-z][A-Za-z0-9\-\+\.#]+(?: [A-Za-z][A-Za-z0-9\-\+\.#]+)?", text)
+    tech_words = {
+        w.lower() for w in words
+        if len(w) >= 3 and not w.lower() in {
+            "the", "and", "for", "with", "that", "this", "you", "are", "will",
+            "our", "your", "have", "work", "team", "role", "must", "good",
+        }
+    }
+    must = sorted(tech_words)[:20]
+
+    domains = [d for d, kws in _DOMAIN_POOL_FALLBACK.items() if any(k in tl for k in kws)]
     if not domains:
         domains = ["retrieval", "nlp"]
 
@@ -778,14 +808,71 @@ def _parse_jd_text(text: str) -> dict:
         disq_types = ["services"]
 
     return {
-        "min_years":                 min_y,
-        "max_years":                 max_y,
-        "must_have_skills":          must,
-        "nice_to_have_skills":       nice,
-        "core_domains":              domains,
-        "max_notice_days":           notice,
-        "dealbreaker_company_types": disq_types,
+        "title": "",
+        "min_years": min_y, "max_years": max_y,
+        "must_have_skills": must, "nice_to_have_skills": [],
+        "core_domains": domains, "max_notice_days": notice,
+        "preferred_locations": [],
+        "dealbreaker_company_types": disq_types, "dealbreaker_backgrounds": [],
     }
+
+
+def _parse_jd_text(text: str) -> dict:
+    """
+    Parse a JD using GPT-4o-mini for accurate, context-aware extraction.
+    Falls back to regex heuristics if OpenAI is not configured or call fails.
+    """
+    api_key = os.getenv("OPENAI_API_KEY", "")
+    if not api_key or api_key == "your_openai_key_here":
+        return _parse_jd_text_regex(text)
+
+    try:
+        from openai import OpenAI
+        client = OpenAI(api_key=api_key)
+
+        # Truncate to ~4000 tokens worth of text to keep cost low
+        truncated = text[:12000]
+
+        response = client.chat.completions.create(
+            model="gpt-4o-mini",
+            temperature=0,
+            max_tokens=600,
+            messages=[{
+                "role": "user",
+                "content": _JD_PARSE_PROMPT.format(text=truncated),
+            }],
+        )
+        raw = response.choices[0].message.content.strip()
+
+        # Strip markdown code fences if model wraps in ```json
+        if raw.startswith("```"):
+            raw = re.sub(r"^```[a-z]*\n?", "", raw)
+            raw = re.sub(r"\n?```$", "", raw)
+
+        parsed = json.loads(raw)
+
+        # Validate / sanitise
+        valid_domains = {"retrieval", "nlp", "cv", "speech", "data_eng"}
+        domains = [d for d in parsed.get("core_domains", []) if d in valid_domains]
+        if not domains:
+            domains = ["retrieval", "nlp"]
+
+        return {
+            "title":                     str(parsed.get("title", ""))[:100],
+            "min_years":                 int(parsed.get("min_years", 5)),
+            "max_years":                 int(parsed.get("max_years", 9)),
+            "must_have_skills":          [str(s) for s in parsed.get("must_have_skills", [])][:30],
+            "nice_to_have_skills":       [str(s) for s in parsed.get("nice_to_have_skills", [])][:20],
+            "core_domains":              domains,
+            "max_notice_days":           int(parsed.get("max_notice_days", 60)),
+            "preferred_locations":       [str(s) for s in parsed.get("preferred_locations", [])][:10],
+            "dealbreaker_company_types": [str(s) for s in parsed.get("dealbreaker_company_types", [])],
+            "dealbreaker_backgrounds":   [str(s) for s in parsed.get("dealbreaker_backgrounds", [])],
+        }
+
+    except Exception:
+        # Any failure (network, parse error, quota) → fall back to regex
+        return _parse_jd_text_regex(text)
 
 
 # ---------------------------------------------------------------------------
