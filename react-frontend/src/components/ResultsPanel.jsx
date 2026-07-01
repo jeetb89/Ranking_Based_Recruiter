@@ -26,7 +26,7 @@ export default function ResultsPanel({ results, loading, error, stage, stageStat
         </Typography>
         {results && (
           <Typography sx={{ fontFamily: 'monospace', fontSize: 10, color: 'text.disabled' }}>
-            from {Number(results.total_input).toLocaleString()} total
+            {Number(results.survivors).toLocaleString()} screened
           </Typography>
         )}
         <Box sx={{ flex: 1 }} />
@@ -41,11 +41,6 @@ export default function ResultsPanel({ results, loading, error, stage, stageStat
                 border: '1px solid rgba(245,158,11,0.35)',
                 color: 'primary.main',
               }}
-            />
-            <Chip
-              label={`${Number(results.survivors).toLocaleString()} survived filter`}
-              size="small"
-              sx={{ fontFamily: 'monospace', fontSize: 10, height: 22, bgcolor: '#1C2129', border: '1px solid #30363D' }}
             />
             <Chip
               label={`${results.elapsed_seconds}s`}
@@ -82,10 +77,7 @@ function ProgressView({ stage, stageStats }) {
 
   function stageDetail(def) {
     if (def.step === currentStep) {
-      // active step — show live total if known
-      return stage?.total != null
-        ? `${Number(stage.total).toLocaleString()} candidates`
-        : '…'
+      return '…'
     }
     if (def.step === 2 && stageStats && currentStep > 2) {
       // filter is done — show real survivor count

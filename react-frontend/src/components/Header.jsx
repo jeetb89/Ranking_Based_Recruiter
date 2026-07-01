@@ -77,7 +77,7 @@ export default function Header({ health, page, onPageChange }) {
         />
         <Typography sx={{ fontFamily: 'monospace', fontSize: 10, color: 'text.disabled' }}>
           {state === 'ready'
-            ? `${Number(health.candidates_loaded).toLocaleString()} candidates`
+            ? 'ready'
             : state === 'loading'
             ? 'loading…'
             : 'connecting…'}

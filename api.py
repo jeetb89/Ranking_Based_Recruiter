@@ -506,23 +506,13 @@ async def submit_candidate(payload: dict, _=Depends(_require_api_key)):
 
     try:
         from db.db import is_available, _get_conn
-        import psycopg2.extras
+        import psycopg2, psycopg2.extras
 
         if not is_available():
             raise HTTPException(503, detail="Database not available")
 
-        conn = _get_conn()
-        cur  = conn.cursor()
         p = doc["profile"]
-        psycopg2.extras.execute_values(cur, """
-            INSERT INTO candidates (
-                candidate_id, anonymized_name, current_title, current_company, country, location,
-                years_of_experience, current_industry, headline,
-                profile, career_history, education, skills,
-                certifications, languages, redrob_signals
-            ) VALUES %s
-            ON CONFLICT (candidate_id) DO NOTHING
-        """, [(
+        row = [(
             candidate_id,
             p.get("anonymized_name", ""),
             p.get("current_title", ""),
@@ -539,9 +529,43 @@ async def submit_candidate(payload: dict, _=Depends(_require_api_key)):
             json.dumps(doc["certifications"]),
             json.dumps(doc["languages"]),
             json.dumps(redrob_signals),
-        )])
-        conn.commit()
-        cur.close()
+        )]
+
+        # CockroachDB uses optimistic concurrency and may abort transactions
+        # under write contention — retry up to 5 times with exponential backoff.
+        max_retries = 5
+        for attempt in range(max_retries):
+            try:
+                conn = _get_conn()
+                cur  = conn.cursor()
+                psycopg2.extras.execute_values(cur, """
+                    INSERT INTO candidates (
+                        candidate_id, anonymized_name, current_title, current_company, country, location,
+                        years_of_experience, current_industry, headline,
+                        profile, career_history, education, skills,
+                        certifications, languages, redrob_signals
+                    ) VALUES %s
+                    ON CONFLICT (candidate_id) DO NOTHING
+                """, row)
+                conn.commit()
+                cur.close()
+                break  # success
+            except psycopg2.errors.SerializationFailure:
+                # SQLSTATE 40001 — CockroachDB transaction retry required
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                if attempt == max_retries - 1:
+                    raise
+                import time as _time
+                _time.sleep(0.1 * (2 ** attempt))  # 100ms, 200ms, 400ms, 800ms
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                raise
     except HTTPException:
         raise
     except Exception as e:
