@@ -3,8 +3,9 @@ import TextField from '@mui/material/TextField'
 import Chip from '@mui/material/Chip'
 
 const CHIP_COLORS = {
-  must: { bg: 'rgba(167,139,250,0.12)', border: 'rgba(167,139,250,0.3)', color: '#A78BFA' },
-  nice: { bg: 'rgba(96,165,250,0.10)',  border: 'rgba(96,165,250,0.25)',  color: '#60A5FA' },
+  must:     { bg: 'rgba(167,139,250,0.12)', border: 'rgba(167,139,250,0.3)', color: '#A78BFA' },
+  nice:     { bg: 'rgba(96,165,250,0.10)',  border: 'rgba(96,165,250,0.25)',  color: '#60A5FA' },
+  location: { bg: 'rgba(52,211,153,0.10)',  border: 'rgba(52,211,153,0.25)',  color: '#34D399' },
 }
 
 export default function TagInput({ tags, onChange, variant = 'must', placeholder = 'type + Enter…' }) {

@@ -161,13 +161,15 @@ def _title_class(title: str) -> str:
 
 
 def _career_has_product(career_history: list[dict]) -> bool:
-    return any(r["industry"].lower() in _PRODUCT_INDUSTRIES for r in career_history)
+    return any(r.get("industry", "").lower() in _PRODUCT_INDUSTRIES for r in career_history)
 
 
 def _career_is_services_only(career_history: list[dict]) -> bool:
+    if not career_history:
+        return False
     return all(
-        r["industry"].lower() in _SERVICES_INDUSTRIES
-        or r["company"].lower() in _SERVICES_COMPANIES
+        r.get("industry", "").lower() in _SERVICES_INDUSTRIES
+        or r.get("company", "").lower() in _SERVICES_COMPANIES
         for r in career_history
     )
 
@@ -247,6 +249,14 @@ class FilterStats:
         )
 
 
+_MANAGEMENT_TITLE_KEYWORDS = {
+    "manager", "director", "vp", "vice president", "head of", "chief",
+    "cto", "ceo", "engineering manager", "em ", "em,",
+}
+
+_ACADEMIA_INDUSTRIES = {"academia", "research", "university", "education", "higher education"}
+
+
 def apply_hard_filters(candidates: list[dict], jd) -> list[dict]:
     """
     Step 15 interface: takes raw candidate dicts + a ParsedJD (or duck-typed object).
@@ -254,17 +264,23 @@ def apply_hard_filters(candidates: list[dict], jd) -> list[dict]:
     Rules:
       1. Drop if total YOE is more than 2 years below jd.min_years.
       2. Drop if candidate matches NONE of jd.must_have_skills (case-insensitive substring).
-      3. All other cases pass — they get penalised in scoring instead.
+      3. Drop if jd.dealbreaker_company_types includes "services" and candidate is services-only.
+      4. Drop if jd.dealbreaker_backgrounds includes "management" and current title is managerial.
+      5. Drop if jd.dealbreaker_backgrounds includes "academia" and all career is academic.
+      6. All other cases pass — they get penalised in scoring instead.
 
     Prints: "X candidates in, Y candidates after filter."
     """
     n_in = len(candidates)
     must_haves_lower = [s.lower() for s in (jd.must_have_skills or [])]
     min_years = getattr(jd, "min_years", 5)
+    dealbreaker_types = {t.lower() for t in getattr(jd, "dealbreaker_company_types", [])}
+    dealbreaker_bgs = {b.lower() for b in getattr(jd, "dealbreaker_backgrounds", [])}
 
     survivors = []
     for raw in candidates:
         yoe = raw["profile"]["years_of_experience"]
+        ch = raw.get("career_history", [])
 
         # Rule 1: too far below minimum experience
         if yoe < min_years - 2:
@@ -275,9 +291,25 @@ def apply_hard_filters(candidates: list[dict], jd) -> list[dict]:
             all_text = (
                 " ".join(s["name"].lower() for s in raw.get("skills", []))
                 + " "
-                + " ".join(r.get("description", "").lower() for r in raw.get("career_history", []))
+                + " ".join(r.get("description", "").lower() for r in ch)
             )
             if not any(mh in all_text for mh in must_haves_lower):
+                continue
+
+        # Rule 3: services-only dealbreaker
+        if "services" in dealbreaker_types and _career_is_services_only(ch):
+            continue
+
+        # Rule 4: management background dealbreaker
+        if "management" in dealbreaker_bgs:
+            title = raw["profile"].get("current_title", "").lower()
+            if any(kw in title for kw in _MANAGEMENT_TITLE_KEYWORDS):
+                continue
+
+        # Rule 5: pure academia dealbreaker
+        if "academia" in dealbreaker_bgs and ch:
+            industries = {r.get("industry", "").lower() for r in ch if r.get("industry")}
+            if industries and industries.issubset(_ACADEMIA_INDUSTRIES):
                 continue
 
         survivors.append(raw)

@@ -278,13 +278,10 @@ def combine_scores(merged_df: pd.DataFrame, hybrid_col: str = "score") -> pd.Dat
     """
     df = merged_df.copy()
 
-    # Hybrid score is already 0-100 from scoring.py
-    hybrid_max = df[hybrid_col].max()
-    hybrid_min = df[hybrid_col].min()
-    if hybrid_max > hybrid_min:
-        norm_hybrid = (df[hybrid_col] - hybrid_min) / (hybrid_max - hybrid_min) * 100
-    else:
-        norm_hybrid = df[hybrid_col]
+    # Hybrid score is already 0-100 from scoring.py — use directly, no min-max rescaling.
+    # Min-max over a small cohort (top-50) would stretch a 3-point real gap to 0-100,
+    # giving LLM scores artificial dominance over meaningful hybrid differences.
+    norm_hybrid = df[hybrid_col].clip(0, 100)
 
     norm_rerank = df["rerank_score"].apply(_normalize_rerank)
 

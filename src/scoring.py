@@ -36,14 +36,16 @@ TODAY = date(2026, 6, 12)
 # ---------------------------------------------------------------------------
 
 WEIGHTS: dict[str, float] = {
-    "skill_match": 0.30,  # must-haves matched + assessment validation
-    "skill_depth": 0.20,  # duration × proficiency × endorsements
-    "experience":  0.15,  # years vs JD range
-    "trajectory":  0.10,  # seniority growth, tenure stability
-    "semantic":    0.10,  # embedding cosine (50-point neutral placeholder)
-    "domain":      0.05,  # industry/domain match
+    "skill_match": 0.33,  # must-haves matched + assessment validation
+    "skill_depth": 0.22,  # duration × proficiency × endorsements
+    "experience":  0.17,  # years vs JD range
+    "trajectory":  0.12,  # seniority growth, tenure stability
+    "domain":      0.06,  # industry/domain match
     "quality":     0.05,  # verifications + completeness + assessed skills
     "demand":      0.05,  # profile views/saves/searches
+    # semantic (embedding cosine) removed: candidates submit no embeddings,
+    # so the score was a flat 50.0 for every candidate — zero differentiation.
+    # Its 10% weight is redistributed proportionally across the remaining criteria.
 }
 
 # Hireability multiplier range — availability + engagement signals
@@ -108,6 +110,83 @@ _DOMAIN_KEYWORDS = {
     "data_eng": ["data pipeline", "etl", "airflow", "spark", "kafka", "dbt"],
 }
 
+# Per-domain skill keywords used for JD-aware depth scoring.
+# These are the skills where "advanced/expert + duration" carries real signal
+# for that particular domain — distinct from the broad domain_score keyword lists.
+_DOMAIN_DEPTH_TERMS: dict[str, list[str]] = {
+    "retrieval":      list(_RETRIEVAL_TIER1) + list(_RETRIEVAL_TIER2),
+    "ranking":        list(_RETRIEVAL_TIER1) + list(_RETRIEVAL_TIER2),
+    "recommendation": list(_RETRIEVAL_TIER1) + list(_RETRIEVAL_TIER2),
+    "nlp": [
+        "bert", "gpt", "transformers", "huggingface", "spacy", "nltk",
+        "text classification", "named entity recognition", "question answering",
+        "summarization", "sentiment analysis", "llm", "language model",
+        "rag", "langchain", "llamaindex", "openai", "fine-tuning", "finetuning",
+        "seq2seq", "attention", "masked language model",
+    ],
+    "cv": [
+        "pytorch", "tensorflow", "opencv", "yolo", "detectron",
+        "object detection", "image classification", "computer vision",
+        "torchvision", "resnet", "efficientnet", "instance segmentation",
+        "semantic segmentation", "pillow", "albumentations",
+    ],
+    "speech": [
+        "wav2vec", "whisper", "kaldi", "librosa", "pyaudio",
+        "asr", "tts", "speech recognition", "text-to-speech",
+        "speaker diarization", "voice activity detection",
+    ],
+    "data_eng": [
+        "spark", "kafka", "airflow", "hadoop", "hive", "presto", "trino",
+        "flink", "databricks", "dbt", "etl", "data pipeline",
+        "redshift", "bigquery", "snowflake", "delta lake", "iceberg",
+        "nifi", "luigi", "prefect", "dagster",
+    ],
+    "data_engineering": [  # alias
+        "spark", "kafka", "airflow", "hadoop", "hive", "presto", "trino",
+        "flink", "databricks", "dbt", "etl", "data pipeline",
+        "redshift", "bigquery", "snowflake",
+    ],
+}
+
+
+def _jd_relevant_keywords(jd) -> set:
+    """
+    Union of domain depth terms + JD must/nice-to-have skills.
+    Used to decide which skills count for skill_depth_score and domain_keyword_score.
+    """
+    domains = {d.lower() for d in getattr(jd, "core_domains", ["retrieval", "nlp"])}
+    kws: set = set()
+    for d in domains:
+        kws.update(_DOMAIN_DEPTH_TERMS.get(d, []))
+    for s in getattr(jd, "must_have_skills", []):
+        kws.add(s.lower())
+    for s in getattr(jd, "nice_to_have_skills", []):
+        kws.add(s.lower())
+    return kws
+
+
+def _domain_keyword_score(jd, raw: dict) -> float:
+    """
+    How densely the candidate's text (skills + career) matches JD domain keywords.
+    Replaces the hardcoded retrieval_score() call inside skill_score() so that
+    a CV engineer scores high on a CV JD, not a retrieval JD.
+    Returns 0-100.
+    """
+    relevant_kws = _jd_relevant_keywords(jd)
+    if not relevant_kws:
+        return retrieval_score(raw)  # safe fallback
+
+    all_text = (
+        " ".join(s["name"].lower() for s in raw.get("skills", []))
+        + " "
+        + " ".join(r.get("description", "").lower() for r in raw.get("career_history", []))
+    )
+    hits = sum(1 for kw in relevant_kws if kw in all_text)
+    # Threshold = 15% of the JD keyword pool, minimum 8 hits.
+    # Prevents premature saturation when the pool is large (50+ keywords).
+    threshold = max(8, len(relevant_kws) * 0.15)
+    return min(hits / threshold, 1.0) * 100.0
+
 
 # ---------------------------------------------------------------------------
 # Step 17 spec functions — all return 0-100
@@ -156,9 +235,9 @@ def _assessment_adjustment(raw: dict) -> float:
 
 def skill_score(jd, raw: dict) -> float:
     """
-    50% JD-keyword match + 50% retrieval depth, ± assessment adjustment.
+    50% JD-keyword match + 50% JD-domain keyword density, ± assessment adjustment.
     JD-keyword match = must-haves×70 + nice-to-haves×30.
-    retrieval_score captures IR tooling depth independently of JD phrasing.
+    _domain_keyword_score captures tooling depth for THIS JD's domain (not always retrieval).
     assessment_adjustment validates claimed skills via Redrob's own test scores.
     Returns 0–100.
     """
@@ -178,51 +257,60 @@ def skill_score(jd, raw: dict) -> float:
     nice_pct = nice_matched / len(nice_haves) if nice_haves else 0.0
 
     jd_match = must_pct * 70 + nice_pct * 30
-    ret = retrieval_score(raw)
-    base = 0.5 * jd_match + 0.5 * ret
+    domain_density = _domain_keyword_score(jd, raw)
+    base = 0.5 * jd_match + 0.5 * domain_density
     return min(100.0, max(0.0, base + _assessment_adjustment(raw)))
 
 
-def skill_depth_score(raw: dict) -> float:
+def skill_depth_score(jd, raw: dict) -> float:
     """
-    Depth of IR skill experience: duration_months × proficiency × endorsements.
+    Depth of experience in skills relevant to THIS JD's domains + must-haves.
 
-    For each advanced/expert IR skill, computes a per-skill depth score:
+    Per-skill depth score:
       depth = duration_score × 0.50 + proficiency_score × 0.30 + endorsement_score × 0.20
 
     duration_score  = min(duration_months / 60, 1.0)   — 60 months = max depth
     proficiency     = 1.0 (expert), 0.75 (advanced), 0.45 (intermediate)
     endorsement     = min(endorsements / 40, 1.0)       — 40 endorsements = full signal
 
-    Aggregation: average depth of top-5 IR skills, × coverage bonus (more matched = better).
+    Only advanced/expert skills that match JD-relevant keywords count.
     Returns 0–100.
     """
     skills = raw.get("skills", [])
+    relevant_kws = _jd_relevant_keywords(jd)
+
+    # Plausibility cap: a skill can't have been used longer than the candidate's full career
+    total_career_months = max(
+        sum(r.get("duration_months", 0) for r in raw.get("career_history", [])),
+        1,
+    )
 
     prof_weight = {"expert": 1.0, "advanced": 0.75, "intermediate": 0.45, "beginner": 0.15}
 
-    ir_depths = []
+    jd_depths = []
     for s in skills:
         name_lower = s["name"].lower()
-        if not (any(t in name_lower for t in _RETRIEVAL_TIER1) or
-                any(t in name_lower for t in _RETRIEVAL_TIER2)):
+        # Skill must match at least one JD-relevant keyword (substring in either direction)
+        if not any(kw in name_lower or name_lower in kw for kw in relevant_kws):
             continue
         prof = s.get("proficiency", "intermediate")
         if prof not in ("advanced", "expert"):
             continue
-        dur = min(s.get("duration_months", 0) / 60.0, 1.0)
+        claimed = s.get("duration_months", 0)
+        plausible = min(claimed, total_career_months)  # cap at total career length
+        dur = min(plausible / 60.0, 1.0)
         pw  = prof_weight.get(prof, 0.45)
         end = min(s.get("endorsements", 0) / 40.0, 1.0)
-        ir_depths.append(dur * 0.50 + pw * 0.30 + end * 0.20)
+        jd_depths.append(dur * 0.50 + pw * 0.30 + end * 0.20)
 
-    if not ir_depths:
+    if not jd_depths:
         return 0.0
 
-    ir_depths.sort(reverse=True)
-    avg_depth = sum(ir_depths[:5]) / min(len(ir_depths), 5)
+    jd_depths.sort(reverse=True)
+    avg_depth = sum(jd_depths[:5]) / min(len(jd_depths), 5)
 
-    # Coverage bonus: 5+ matched IR skills = 1.0, fewer = linear
-    coverage = min(len(ir_depths) / 5.0, 1.0)
+    # Coverage bonus: 5+ matching JD-relevant skills = 1.0
+    coverage = min(len(jd_depths) / 5.0, 1.0)
     return min(avg_depth * 0.70 + coverage * 0.30, 1.0) * 100.0
 
 
@@ -244,7 +332,7 @@ def quality_score(raw: dict) -> float:
         + int(rs.get("linkedin_connected", False))
     ) / 3.0 * 30.0
 
-    completeness = rs.get("profile_completeness_score", 50.0) / 100.0 * 30.0
+    completeness = rs.get("profile_completeness_score", 0.0) / 100.0 * 30.0
 
     assessments = rs.get("skill_assessment_scores", {})
     if assessments:
@@ -259,13 +347,14 @@ def quality_score(raw: dict) -> float:
 
 def demand_score(raw: dict) -> float:
     """
-    Recruiter market signal: how much organic interest this candidate attracts.
+    Recruiter market signal + public engineering activity.
 
     Thresholds calibrated to population p90:
       profile_views_received_30d  → p90 = 86  (cap 90)
       saved_by_recruiters_30d     → p90 = 15  (cap 15)
       search_appearance_30d       → p90 = 226 (cap 230)
       connection_count            → p90 = 595 (cap 600)
+      github_activity_score       → already 0-100; -1 means no account
 
     Returns 0–100.
     """
@@ -274,7 +363,9 @@ def demand_score(raw: dict) -> float:
     saved   = min(rs.get("saved_by_recruiters_30d", 0)     / 15.0,  1.0)
     search  = min(rs.get("search_appearance_30d", 0)       / 230.0, 1.0)
     conns   = min(rs.get("connection_count", 0)            / 600.0, 1.0)
-    return (views * 0.35 + saved * 0.35 + search * 0.20 + conns * 0.10) * 100.0
+    github_raw = rs.get("github_activity_score", -1)
+    github  = (github_raw / 100.0) if github_raw >= 0 else 0.0
+    return (views * 0.25 + saved * 0.25 + search * 0.15 + conns * 0.10 + github * 0.25) * 100.0
 
 
 def experience_score(jd, raw: dict) -> float:
@@ -298,9 +389,12 @@ def experience_score(jd, raw: dict) -> float:
 
 def domain_score(jd, raw: dict) -> float:
     """
-    100 if retrieval/NLP domain; 60 if adjacent (general ML, data eng);
-    30 if unrelated (CV-only, speech-only). Returns 0–100.
-    Penalises CV/speech without retrieval — explicit JD disqualifier.
+    Scores domain relevance against JD's core_domains.
+
+    Base logic: count keyword hits per domain bucket, then score by
+    how well the candidate's primary domain aligns with JD requirements.
+    JD's core_domains list shifts which buckets are "primary" vs "adjacent".
+    Returns 0–100.
     """
     ch = raw.get("career_history", [])
     skills = raw.get("skills", [])
@@ -323,21 +417,56 @@ def domain_score(jd, raw: dict) -> float:
     sp_hits  = domain_hits["speech"]
     de_hits  = domain_hits["data_eng"]
 
-    # Exact match: retrieval/NLP focused
-    if ret_hits >= 4 or (ret_hits >= 2 and nlp_hits >= 2):
-        base = 100.0
-    elif ret_hits >= 1 or nlp_hits >= 3:
-        base = 80.0
-    elif nlp_hits >= 1 or de_hits >= 2:
-        base = 60.0   # adjacent
-    else:
-        base = 30.0   # unrelated
+    # Derive which domains the JD cares about
+    jd_domains = {d.lower() for d in getattr(jd, "core_domains", ["retrieval", "nlp"])}
 
-    # Penalty: strong CV/speech with no retrieval
-    if (cv_hits + sp_hits) > ret_hits + 1 and ret_hits < 2:
+    # Map JD domain names → hit buckets
+    _bucket_map = {
+        "retrieval": ret_hits, "ranking": ret_hits, "recommendation": ret_hits,
+        "nlp": nlp_hits, "cv": cv_hits, "speech": sp_hits,
+        "data_eng": de_hits, "data_engineering": de_hits,
+    }
+    primary_hits = sum(_bucket_map.get(d, 0) for d in jd_domains)
+
+    # Score: primary domain hits drive the base; secondary hits are adjacent
+    if primary_hits >= 4:
+        base = 100.0
+    elif primary_hits >= 2:
+        base = 85.0
+    elif primary_hits >= 1:
+        base = 70.0
+    elif de_hits >= 2 or nlp_hits >= 1:
+        base = 50.0   # adjacent but not what JD asked for
+    else:
+        base = 25.0   # unrelated
+
+    # Penalty: strong signal in domains the JD explicitly does NOT want
+    non_jd_hits = sum(
+        v for d, v in _bucket_map.items()
+        if d not in jd_domains and v > 0
+    )
+    if non_jd_hits > primary_hits + 1 and primary_hits < 2:
         base = min(base, 40.0)
 
     return base
+
+
+_PROD_KEYWORDS = {
+    "production", "deployed to production", "shipped", "serving", "at scale",
+    "million users", "millions of", "real-time serving", "live system",
+    "sla", "latency slo", "throughput", "qps", "rps", "prod environment",
+}
+
+
+def _production_signal(raw: dict) -> float:
+    """
+    Rule-based proxy for LLMEnrichedProfile.has_production_deployment.
+    Scans career descriptions for evidence of shipped, at-scale systems.
+    Returns 0.0–1.0. 4+ distinct production keywords → 1.0.
+    """
+    all_desc = " ".join(r.get("description", "").lower() for r in raw.get("career_history", []))
+    hits = sum(1 for kw in _PROD_KEYWORDS if kw in all_desc)
+    return min(hits / 4.0, 1.0)
 
 
 def trajectory_score(profile: RuleBasedProfile, raw: dict = None) -> float:
@@ -370,22 +499,29 @@ def trajectory_score(profile: RuleBasedProfile, raw: dict = None) -> float:
             if avg_tenure < 18:
                 base -= 20.0
 
+        # Bonus for evidence of production deployments at scale (up to +10)
+        base = min(base + _production_signal(raw) * 10.0, 100.0)
+
     return max(base, 0.0)
 
 
-def behavioral_score(raw: dict) -> float:
+def behavioral_score(jd, raw: dict) -> float:
     """
     Hireability / availability signals from redrob_signals. Returns 0–100.
     Used as hireability_multiplier [0.8, 1.0] — not a weighted score term.
 
+    Uses jd.max_notice_days and jd.preferred_locations so results differ
+    across job descriptions rather than using hardcoded thresholds.
+
     Signals:
-      recency    — last_active_date       (30%)
-      resp_rate  — recruiter_response_rate (20%)
-      notice     — notice_period_days     (15%)
-      icr        — interview_completion_rate (10%)
-      oar        — offer_acceptance_rate  (10%)
-      open       — open_to_work_flag      (8%)
-      resp_time  — avg_response_time_hours (7%)
+      recency    — last_active_date        (28%)
+      resp_rate  — recruiter_response_rate (18%)
+      notice     — notice_period_days      (14%)
+      icr        — interview_completion_rate (9%)
+      oar        — offer_acceptance_rate    (8%)
+      open       — open_to_work_flag        (8%)
+      resp_time  — avg_response_time_hours  (7%)
+      location   — preferred_locations      (up to 8%)
     """
     rs = raw["redrob_signals"]
     last_active = date.fromisoformat(rs["last_active_date"])
@@ -394,27 +530,41 @@ def behavioral_score(raw: dict) -> float:
     recency    = max(0.0, 1.0 - days_inactive / 180)
     resp       = rs["recruiter_response_rate"]
     notice     = rs["notice_period_days"]
-    notice_s   = 1.0 if notice <= 30 else (0.7 if notice <= 60 else (0.4 if notice <= 90 else 0.1))
     icr        = rs.get("interview_completion_rate", 0.8)
-    # offer_acceptance_rate = -1 means no prior offers (neutral signal, not bad)
-    # 59.6% of candidates have -1; treat as population median 0.7
     _oar_raw   = rs.get("offer_acceptance_rate", 0.7)
     oar        = 0.7 if _oar_raw < 0 else _oar_raw
     open_s     = 0.08 if rs["open_to_work_flag"] else 0.0
     avg_h      = rs.get("avg_response_time_hours", 48)
     resp_time  = 1.0 if avg_h <= 4 else (0.7 if avg_h <= 24 else (0.4 if avg_h <= 72 else 0.1))
 
-    # Location preference (JD: Pune/Noida primary; Hyd/Mumbai/Delhi NCR acceptable)
-    location = raw.get("profile", {}).get("location", "").lower()
-    willing   = raw.get("redrob_signals", {}).get("willing_to_relocate", False)
-    if any(city in location for city in ("pune", "noida")):
-        loc_s = 0.08
-    elif any(city in location for city in ("hyderabad", "mumbai", "delhi", "gurugram", "gurgaon")):
-        loc_s = 0.05
-    elif raw.get("profile", {}).get("country", "").lower() == "india" and willing:
-        loc_s = 0.03
+    # Notice: score relative to JD's max_notice_days (default 60)
+    max_notice = max(getattr(jd, "max_notice_days", 60), 1)
+    if notice <= max_notice * 0.5:
+        notice_s = 1.0    # well within limit
+    elif notice <= max_notice:
+        notice_s = 0.7    # within limit
+    elif notice <= max_notice * 1.5:
+        notice_s = 0.35   # a bit over
     else:
-        loc_s = 0.0
+        notice_s = 0.1    # significantly over
+
+    # Location: check against JD's preferred_locations (e.g. ["India", "Pune"])
+    pref_locs = [p.lower() for p in getattr(jd, "preferred_locations", [])]
+    location  = raw.get("profile", {}).get("location", "").lower()
+    country   = raw.get("profile", {}).get("country", "").lower()
+    willing   = rs.get("willing_to_relocate", False)
+
+    loc_s = 0.0
+    if pref_locs:
+        if any(p in location for p in pref_locs):
+            loc_s = 0.08   # exact city/region match
+        elif any(p in country for p in pref_locs):
+            loc_s = 0.05   # country-level match
+        elif willing:
+            loc_s = 0.03   # willing to relocate to preferred area
+    else:
+        # No location preference in JD — give a flat neutral bonus so weights still sum
+        loc_s = 0.04
 
     raw_score = (
         recency    * 0.28
@@ -521,7 +671,7 @@ def behavioral_multiplier(bscore_0_100: float) -> float:
 
 
 def final_score(
-    sem: float, sk: float, depth: float, exp: float,
+    sk: float, depth: float, exp: float,
     dom: float, traj: float, qual: float, dem: float,
     beh: float, trap_flags: int = 0,
 ) -> float:
@@ -535,7 +685,6 @@ def final_score(
         + WEIGHTS["skill_depth"] * depth
         + WEIGHTS["experience"]  * exp
         + WEIGHTS["trajectory"]  * traj
-        + WEIGHTS["semantic"]    * sem
         + WEIGHTS["domain"]      * dom
         + WEIGHTS["quality"]     * qual
         + WEIGHTS["demand"]      * dem
@@ -551,28 +700,26 @@ def final_score(
 def score_candidate(
     raw: dict,
     jd,
-    sem: float,  # semantic_score 0-100; pass 50.0 as neutral when embeddings unavailable
     profile: Optional[RuleBasedProfile] = None,
 ) -> dict:
     """
     Compute all sub-scores for one candidate. Returns a flat dict (DataFrame row).
     jd: ParsedJD or any duck-typed object with must_have_skills, min_years, etc.
-    sem: precomputed semantic_score (call semantic_score(jd_emb, cand_emb) before this).
     """
     if profile is None:
         profile = rule_parse(raw)
 
     sk    = skill_score(jd, raw)
-    depth = skill_depth_score(raw)
+    depth = skill_depth_score(jd, raw)
     exp   = experience_score(jd, raw)
     dom   = domain_score(jd, raw)
     traj  = trajectory_score(profile, raw)
     qual  = quality_score(raw)
     dem   = demand_score(raw)
-    beh   = behavioral_score(raw)
+    beh   = behavioral_score(jd, raw)
 
     trap_flags = extract_trap_flags(raw)
-    fs = final_score(sem, sk, depth, exp, dom, traj, qual, dem, beh, trap_flags=len(trap_flags))
+    fs = final_score(sk, depth, exp, dom, traj, qual, dem, beh, trap_flags=len(trap_flags))
 
     # Diagnostic internals
     ts = title_score(raw)
@@ -586,7 +733,6 @@ def score_candidate(
         "country":           raw["profile"]["country"],
         "score":             round(fs, 2),
         # Sub-scores (0-100)
-        "semantic_score":    round(sem, 1),
         "skill_score":       round(sk, 1),
         "skill_depth_score": round(depth, 1),
         "experience_score":  round(exp, 1),
@@ -625,23 +771,14 @@ def rank_all(
     """
     Score and rank all candidates. Returns a DataFrame sorted by score descending.
     jd: ParsedJD or duck-typed mock.
-    jd_embedding: if provided, computes semantic_score via cosine; pass None to use 50.0 placeholder.
+    jd_embedding / emb_cache: kept for API compatibility; not used (semantic score removed).
     """
     from src.parsers.candidate_parser import rule_parse as _rule_parse
 
-    if jd_embedding is not None:
-        similarities = compute_similarities(candidates, jd_embedding, emb_cache)
-    else:
-        similarities = {}
-
     rows = []
     for raw in candidates:
-        cid = raw["candidate_id"]
-        # 50.0 = neutral placeholder when embeddings not available
-        raw_sim = similarities.get(cid, 0.5)  # cosine, not yet ×100
-        sem = raw_sim * 100 if cid in similarities else 50.0
         profile = _rule_parse(raw)
-        row = score_candidate(raw, jd, sem, profile)
+        row = score_candidate(raw, jd, profile)
         rows.append(row)
 
     df = pd.DataFrame(rows)

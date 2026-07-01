@@ -139,8 +139,11 @@ class JDRequest(BaseModel):
     min_years: int = 5
     max_years: int = 9
     dealbreaker_company_types: list[str] = ["services"]
+    dealbreaker_backgrounds: list[str] = []
+    required_experience_types: list[str] = []
     preferred_locations: list[str] = []
     max_notice_days: int = 90
+    soft_requirements: list[str] = []
     top_n: int = 100
 
 
@@ -225,14 +228,15 @@ Career: {career_summary}
 Headline: {profile.get('headline', '')}
 
 ALGORITHMIC SCORES (0–100)
-Skill match: {scores.get('skill_score', '?')}
-Skill depth: {scores.get('skill_depth_score', '?')}
-Experience fit: {scores.get('experience_score', '?')}
-Trajectory: {scores.get('trajectory_score', '?')}
-Domain alignment: {scores.get('domain_score', '?')}
-Quality signals: {scores.get('quality_score', '?')}
-Market demand: {scores.get('demand_score', '?')}
-Overall score: {scores.get('score', '?')}
+Skill match:    {scores.get('skill_score', '?')}   (33% weight)
+Skill depth:    {scores.get('skill_depth_score', '?')}   (22% weight)
+Experience fit: {scores.get('experience_score', '?')}   (17% weight)
+Trajectory:     {scores.get('trajectory_score', '?')}   (12% weight)
+Domain:         {scores.get('domain_score', '?')}   (6% weight)
+Quality:        {scores.get('quality_score', '?')}   (5% weight)
+Market demand:  {scores.get('demand_score', '?')}   (5% weight)
+Hireability:    {scores.get('behavioral_score', '?')}   (multiplier ×0.8–1.0)
+Overall score:  {scores.get('score', '?')}
 
 Write a concise 3–4 sentence recruiter briefing explaining:
 1. What specifically makes this candidate a strong (or weak) fit — reference named skills, companies, and years
@@ -271,14 +275,14 @@ async def rank_candidates(req: JDRequest, _=Depends(_require_api_key)):
         min_years=req.min_years,
         max_years=req.max_years,
         dealbreaker_company_types=req.dealbreaker_company_types,
-        dealbreaker_backgrounds=[],
-        required_experience_types=[],
+        dealbreaker_backgrounds=req.dealbreaker_backgrounds,
+        required_experience_types=req.required_experience_types,
         preferred_locations=req.preferred_locations,
         max_notice_days=req.max_notice_days,
-        soft_requirements=[],
+        soft_requirements=req.soft_requirements,
     )
 
-    from src.filters.hard_filter import batch_filter
+    from src.filters.hard_filter import batch_filter, apply_hard_filters
     from src.scoring import rank_all
     from src.pipeline import build_reasoning
     import asyncio, json as _json
@@ -367,15 +371,23 @@ async def rank_candidates(req: JDRequest, _=Depends(_require_api_key)):
                 pre_candidates = _STATE["candidates"]
                 total_input    = _STATE["total"]
 
-            # ── Stage 2: hard filter ──────────────────────────────
+            # ── Stage 2: hard filter (JD-aware first, then profile quality) ─
             yield _emit({"type": "stage", "step": 2, "label": "Hard filter",
                          "total": len(pre_candidates)})
 
+            # JD-aware pass first (fast: YOE floor + must-have keyword check + dealbreakers)
+            # Running this before batch_filter avoids heavy honeypot/title analysis on
+            # candidates that would be dropped by simple JD criteria anyway.
+            jd_filtered = await loop.run_in_executor(
+                None, lambda: apply_hard_filters(pre_candidates, jd)
+            )
+            # Profile quality pass on the smaller JD-filtered pool
             survivors, stats = await loop.run_in_executor(
-                None, lambda: batch_filter(pre_candidates)
+                None, lambda: batch_filter(jd_filtered)
             )
             yield _emit({"type": "filtered", "step": 2,
-                         "passed": stats.passed, "dropped": stats.total - stats.passed})
+                         "passed": len(survivors),
+                         "dropped": stats.total - len(survivors)})
 
             # ── Stage 3: score ────────────────────────────────────
             yield _emit({"type": "stage", "step": 3, "label": "Scoring candidates",

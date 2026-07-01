@@ -11,14 +11,14 @@ import Alert from '@mui/material/Alert'
 import ArrowBackIcon from '@mui/icons-material/ArrowBack'
 
 const SUB_SCORES = [
-  { key: 'skill_score',       label: 'Skill Match',   color: '#A78BFA', weight: '30%' },
-  { key: 'skill_depth_score', label: 'Skill Depth',   color: '#818CF8', weight: '20%' },
-  { key: 'experience_score',  label: 'Experience',    color: '#60A5FA', weight: '15%' },
-  { key: 'trajectory_score',  label: 'Trajectory',    color: '#34D399', weight: '10%' },
-  { key: 'domain_score',      label: 'Domain',        color: '#F59E0B', weight: '5%'  },
+  { key: 'skill_score',       label: 'Skill Match',   color: '#A78BFA', weight: '33%' },
+  { key: 'skill_depth_score', label: 'Skill Depth',   color: '#818CF8', weight: '22%' },
+  { key: 'experience_score',  label: 'Experience',    color: '#60A5FA', weight: '17%' },
+  { key: 'trajectory_score',  label: 'Trajectory',    color: '#34D399', weight: '12%' },
+  { key: 'domain_score',      label: 'Domain',        color: '#F59E0B', weight: '6%'  },
   { key: 'quality_score',     label: 'Quality',       color: '#94A3B8', weight: '5%'  },
   { key: 'demand_score',      label: 'Market Demand', color: '#F87171', weight: '5%'  },
-  { key: 'behavioral_score',  label: 'Hireability',   color: '#10B981', weight: '—'   },
+  { key: 'behavioral_score',  label: 'Hireability',   color: '#10B981', weight: '×0.8–1.0' },
 ]
 
 const PROF_COLOR = { expert: '#10B981', advanced: '#A78BFA', intermediate: '#60A5FA', beginner: '#94A3B8' }

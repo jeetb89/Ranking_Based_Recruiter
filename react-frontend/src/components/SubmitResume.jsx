@@ -73,9 +73,36 @@ export default function SubmitResume() {
   const [submitting, setSubmitting] = useState(false)
   const [result,     setResult]     = useState(null)
   const [error,      setError]      = useState(null)
+  const [stepErrors, setStepErrors] = useState({})
+
+  function validateStep(s) {
+    const errs = {}
+    if (s === 0) {
+      const p = form.profile
+      if (!p.current_title.trim())       errs.current_title       = 'Required'
+      if (!String(p.years_of_experience).trim() || Number(p.years_of_experience) < 0)
+                                          errs.years_of_experience = 'Required'
+      if (!p.country.trim())              errs.country             = 'Required'
+    }
+    if (s === 1) {
+      const hasNamed = form.skills.some(sk => sk.name.trim())
+      if (!hasNamed) errs.skills = 'Add at least one skill with a name'
+    }
+    if (s === 2) {
+      const hasRole = form.career_history.some(r => r.company.trim())
+      if (!hasRole) errs.career = 'Add at least one role with a company name'
+    }
+    setStepErrors(errs)
+    return Object.keys(errs).length === 0
+  }
+
+  function handleNext() {
+    if (validateStep(step)) setStep(s => s + 1)
+  }
 
   function setProfile(key, val) {
     setForm(f => ({ ...f, profile: { ...f.profile, [key]: val } }))
+    if (stepErrors[key]) setStepErrors(e => { const n = { ...e }; delete n[key]; return n })
   }
   function setSignals(key, val) {
     setForm(f => ({ ...f, redrob_signals: { ...f.redrob_signals, [key]: val } }))
@@ -95,6 +122,9 @@ export default function SubmitResume() {
       arr[idx] = { ...arr[idx], [key]: val }
       return { ...f, [section]: arr }
     })
+    // Clear the section-level error as soon as the user edits a field
+    const errKey = section === 'skills' ? 'skills' : section === 'career_history' ? 'career' : null
+    if (errKey && stepErrors[errKey]) setStepErrors(e => { const n = { ...e }; delete n[errKey]; return n })
   }
   function addItem(section, empty) {
     setForm(f => ({ ...f, [section]: [...f[section], empty()] }))
@@ -160,9 +190,9 @@ export default function SubmitResume() {
 
         {/* Step body */}
         <Paper variant="outlined" sx={{ px: 4, py: 3, borderTop: 'none', borderRadius: 0 }}>
-          {step === 0 && <StepProfile form={form} setProfile={setProfile} />}
-          {step === 1 && <StepSkills form={form} updateItem={updateItem} addItem={addItem} removeItem={removeItem} />}
-          {step === 2 && <StepCareer form={form} updateItem={updateItem} addItem={addItem} removeItem={removeItem} />}
+          {step === 0 && <StepProfile form={form} setProfile={setProfile} errors={stepErrors} />}
+          {step === 1 && <StepSkills  form={form} updateItem={updateItem} addItem={addItem} removeItem={removeItem} errors={stepErrors} />}
+          {step === 2 && <StepCareer  form={form} updateItem={updateItem} addItem={addItem} removeItem={removeItem} errors={stepErrors} />}
           {step === 3 && <StepEducation form={form} updateItem={updateItem} addItem={addItem} removeItem={removeItem} />}
           {step === 4 && <StepPreferences form={form} setSignals={setSignals} setSalary={setSalary} updateItem={updateItem} addItem={addItem} removeItem={removeItem} />}
           {step === 5 && <StepReview form={form} />}
@@ -191,7 +221,7 @@ export default function SubmitResume() {
             Step {step + 1} of {STEPS.length} — {STEPS[step]}
           </Typography>
           {step < STEPS.length - 1 ? (
-            <Button variant="contained" onClick={() => setStep(s => s + 1)} sx={{ minWidth: 90 }}>
+            <Button variant="contained" onClick={handleNext} sx={{ minWidth: 90 }}>
               Next →
             </Button>
           ) : (
@@ -212,22 +242,37 @@ export default function SubmitResume() {
 }
 
 // ── Step 1: Profile ────────────────────────────────────────────
-function StepProfile({ form, setProfile }) {
+function StepProfile({ form, setProfile, errors = {} }) {
   const p = form.profile
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-      <SectionHead title="Basic Profile" sub="Your professional identity" />
+      <SectionHead title="Basic Profile" sub="Fields marked * are required to submit" />
 
       <FieldGroup label="Identity">
         <Row2>
           <TextField label="Anonymized Name" value={p.anonymized_name} onChange={e => setProfile('anonymized_name', e.target.value)} placeholder="Arjun Sharma" fullWidth />
-          <TextField label="Current Title *" value={p.current_title} onChange={e => setProfile('current_title', e.target.value)} placeholder="Senior AI Engineer" fullWidth />
+          <TextField
+            label="Current Title *" value={p.current_title}
+            onChange={e => setProfile('current_title', e.target.value)}
+            placeholder="Senior AI Engineer" fullWidth
+            error={!!errors.current_title} helperText={errors.current_title}
+          />
         </Row2>
         <Row2>
-          <TextField label="Years of Experience *" type="number" value={p.years_of_experience} inputProps={{ min: 0, max: 50, step: 0.5 }} onChange={e => setProfile('years_of_experience', e.target.value)} fullWidth />
+          <TextField
+            label="Years of Experience *" type="number" value={p.years_of_experience}
+            inputProps={{ min: 0, max: 50, step: 0.5 }}
+            onChange={e => setProfile('years_of_experience', e.target.value)} fullWidth
+            error={!!errors.years_of_experience} helperText={errors.years_of_experience}
+          />
           <Row2>
             <TextField label="Location" value={p.location} onChange={e => setProfile('location', e.target.value)} placeholder="Pune" fullWidth />
-            <TextField label="Country *" value={p.country} onChange={e => setProfile('country', e.target.value)} placeholder="India" fullWidth />
+            <TextField
+              label="Country *" value={p.country}
+              onChange={e => setProfile('country', e.target.value)}
+              placeholder="India" fullWidth
+              error={!!errors.country} helperText={errors.country}
+            />
           </Row2>
         </Row2>
       </FieldGroup>
@@ -253,12 +298,15 @@ function StepProfile({ form, setProfile }) {
 }
 
 // ── Step 2: Skills ─────────────────────────────────────────────
-function StepSkills({ form, updateItem, addItem, removeItem }) {
+function StepSkills({ form, updateItem, addItem, removeItem, errors = {} }) {
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }}>
-      <SectionHead title="Skills" sub="Proficiency and duration are used in scoring" />
+      <SectionHead title="Skills *" sub="At least one named skill is required" />
+      {errors.skills && (
+        <Alert severity="error" icon={false} sx={{ fontSize: 11, py: 0.75 }}>{errors.skills}</Alert>
+      )}
       <Alert severity="info" icon={false} sx={{ fontSize: 11, py: 0.75 }}>
-        Skills like <strong>embeddings, retrieval, elasticsearch, semantic search</strong> carry the highest weight for AI roles.
+        Proficiency level and months used directly affect your ranking score.
       </Alert>
       {form.skills.map((sk, i) => (
         <ArrayCard key={i} label={`Skill ${i + 1}`} onRemove={form.skills.length > 1 ? () => removeItem('skills', i) : null}>
@@ -280,10 +328,13 @@ function StepSkills({ form, updateItem, addItem, removeItem }) {
 }
 
 // ── Step 3: Career ─────────────────────────────────────────────
-function StepCareer({ form, updateItem, addItem, removeItem }) {
+function StepCareer({ form, updateItem, addItem, removeItem, errors = {} }) {
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }}>
-      <SectionHead title="Career History" sub="Most recent role first" />
+      <SectionHead title="Career History *" sub="At least one role with a company name is required" />
+      {errors.career && (
+        <Alert severity="error" icon={false} sx={{ fontSize: 11, py: 0.75 }}>{errors.career}</Alert>
+      )}
       {form.career_history.map((role, i) => (
         <ArrayCard key={i} label={`Role ${i + 1}`} onRemove={form.career_history.length > 1 ? () => removeItem('career_history', i) : null}>
           <Row2>

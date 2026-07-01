@@ -52,13 +52,13 @@ def get_prefiltered_candidates(
     come over the wire instead of all 100k.
 
     SQL handles:
-      1. years_of_experience >= min_yoe  (indexed column)
-      2. current_title not in known non-ML titles  (indexed column)
-      3. At least one must-have skill keyword present in skills JSONB
+      1. years_of_experience >= min_yoe      (indexed flat column)
+      2. current_title not in non-ML titles  (indexed flat column)
+      3. At least one must-have skill keyword (skills JSONB scan)
 
     Python (hard_filter.py) then handles:
       4. Honeypot detection (date math — too complex for SQL)
-      5. Services-only check
+      5. Services-only check + JD must-have skill text search
 
     Returns (candidates_list, total_in_db).
     """

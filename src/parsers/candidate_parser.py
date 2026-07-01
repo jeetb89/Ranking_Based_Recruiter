@@ -422,13 +422,25 @@ def _save_llm_cache(cache: dict) -> None:
         json.dump(cache, f)
 
 
+# Module-level singleton: load once per process, never re-read from disk on every call.
+# Previously each llm_parse() call did a full JSON read + write (O(n) per candidate).
+_llm_cache_singleton: dict | None = None
+
+
+def _get_llm_cache() -> dict:
+    global _llm_cache_singleton
+    if _llm_cache_singleton is None:
+        _llm_cache_singleton = _load_llm_cache()
+    return _llm_cache_singleton
+
+
 def llm_parse(raw: dict, model: str = "gpt-4o-mini") -> LLMEnrichedProfile:
     """
     Deep LLM parse of a single candidate. Cached by candidate_id.
     Call only on candidates that passed the rule-based filter.
     """
     cid = raw["candidate_id"]
-    cache = _load_llm_cache()
+    cache = _get_llm_cache()
 
     if cid in cache:
         return LLMEnrichedProfile(**cache[cid])
@@ -461,7 +473,7 @@ def llm_parse(raw: dict, model: str = "gpt-4o-mini") -> LLMEnrichedProfile:
 
     profile = LLMEnrichedProfile(candidate_id=cid, **result)
 
-    cache[cid] = profile.model_dump()
-    _save_llm_cache(cache)
+    cache[cid] = profile.model_dump()  # cache is the singleton — mutates in place
+    _save_llm_cache(cache)             # one disk write per new entry, not per call
 
     return profile
