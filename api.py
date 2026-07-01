@@ -281,132 +281,152 @@ async def rank_candidates(req: JDRequest, _=Depends(_require_api_key)):
     from src.filters.hard_filter import batch_filter
     from src.scoring import rank_all
     from src.pipeline import build_reasoning
+    import asyncio, json as _json
+    from fastapi.responses import StreamingResponse
 
-    t0 = time.time()
+    def _emit(obj: dict) -> str:
+        return f"data: {_json.dumps(obj)}\n\n"
 
-    # ── Fetch candidates ──────────────────────────────────────
-    if _STATE["source"] == "db":
-        from db.db import get_prefiltered_candidates
-        # SQL handles: yoe >= min-2, non-ML title exclusion, skill keywords
-        # Python (batch_filter) handles: honeypot date math, services check
-        pre_candidates, total_in_db = get_prefiltered_candidates(
-            min_yoe=max(req.min_years - 2, 0),
-            must_have_skills=req.must_have_skills,
-        )
-        total_input = total_in_db
-        t_fetch = round(time.time() - t0, 1)
-        print(f"DB pre-filter: {len(pre_candidates):,} candidates fetched in {t_fetch}s", flush=True)
-    else:
-        pre_candidates = _STATE["candidates"]
-        total_input    = _STATE["total"]
+    PROF_ORDER = {"expert": 4, "advanced": 3, "intermediate": 2, "beginner": 1}
 
-    # ── Python hard filter (honeypot + services check) ────────
-    survivors, stats = batch_filter(pre_candidates)
+    def _build_results(top_df, lookup):
+        results = []
+        for _, row in top_df.iterrows():
+            cid     = str(row["candidate_id"])
+            raw     = lookup.get(cid) or {}
+            profile = raw.get("profile", {})
+            rs      = raw.get("redrob_signals", {})
+            skills  = raw.get("skills", [])
+            edu     = raw.get("education", [])
+            career  = raw.get("career_history", [])
+            top_skills = sorted(
+                [s for s in skills if s.get("name")],
+                key=lambda s: (PROF_ORDER.get(s.get("proficiency", ""), 0), s.get("endorsements", 0)),
+                reverse=True,
+            )[:8]
+            sal = rs.get("expected_salary_range_inr_lpa", {})
+            results.append({
+                "rank":               int(row["rank"]),
+                "candidate_id":       cid,
+                "name":               profile.get("anonymized_name", ""),
+                "headline":           profile.get("headline", ""),
+                "summary":            profile.get("summary", ""),
+                "title":              str(row.get("title", "")),
+                "company":            str(row.get("company", "")),
+                "location":           profile.get("location", ""),
+                "country":            str(row.get("country", "")),
+                "industry":           profile.get("current_industry", ""),
+                "company_size":       profile.get("current_company_size", ""),
+                "yoe":                round(float(row.get("yoe", 0)), 1),
+                "score":              round(float(row.get("score", 0)), 1),
+                "skill_score":        round(float(row.get("skill_score", 0)), 1),
+                "skill_depth_score":  round(float(row.get("skill_depth_score", 0)), 1),
+                "experience_score":   round(float(row.get("experience_score", 0)), 1),
+                "domain_score":       round(float(row.get("domain_score", 0)), 1),
+                "trajectory_score":   round(float(row.get("trajectory_score", 0)), 1),
+                "quality_score":      round(float(row.get("quality_score", 0)), 1),
+                "demand_score":       round(float(row.get("demand_score", 0)), 1),
+                "behavioral_score":   round(float(row.get("behavioral_score", 0)), 1),
+                "notice_days":        int(row.get("notice_days", 60)),
+                "open_to_work":       bool(row.get("open_to_work", False)),
+                "work_mode":          rs.get("preferred_work_mode", ""),
+                "willing_to_relocate": bool(rs.get("willing_to_relocate", False)),
+                "salary_min":         float(sal.get("min", 0)),
+                "salary_max":         float(sal.get("max", 0)),
+                "verified_email":     bool(rs.get("verified_email", False)),
+                "verified_phone":     bool(rs.get("verified_phone", False)),
+                "linkedin_connected": bool(rs.get("linkedin_connected", False)),
+                "github_score":       float(rs.get("github_activity_score", -1)),
+                "top_skills":         top_skills,
+                "education":          edu[:3],
+                "career_history":     career[:5],
+                "n_retrieval_adv":    int(row.get("n_retrieval_adv", 0)),
+                "trajectory_pattern": str(row.get("trajectory_pattern", "flat")),
+                "reasoning":          build_reasoning(row, raw) if raw else "",
+            })
+        return results
 
-    # ── Score survivors ───────────────────────────────────────
-    df = rank_all(survivors, jd, jd_embedding=None, emb_cache=None, verbose=False)
-    elapsed = round(time.time() - t0, 1)
+    async def event_stream():
+        loop = asyncio.get_event_loop()
+        t0   = time.time()
+        try:
+            # ── Stage 1: fetch ────────────────────────────────────
+            yield _emit({"type": "stage", "step": 1, "label": "Fetching candidates",
+                         "total": _STATE["total"]})
 
-    # ── Build lookup for reasoning ────────────────────────────
-    if _STATE["source"] == "db":
-        lookup = {c["candidate_id"]: c for c in pre_candidates}
-    else:
-        lookup = _STATE["lookup"]
+            if _STATE["source"] == "db":
+                from db.db import get_prefiltered_candidates
+                pre_candidates, total_input = await loop.run_in_executor(
+                    None,
+                    lambda: get_prefiltered_candidates(
+                        min_yoe=max(req.min_years - 2, 0),
+                        must_have_skills=req.must_have_skills,
+                    ),
+                )
+            else:
+                pre_candidates = _STATE["candidates"]
+                total_input    = _STATE["total"]
 
-    top_n  = min(max(req.top_n, 1), 100)
-    top_df = df.head(top_n).copy().reset_index(drop=True)
-    top_df["rank"] = top_df.index + 1
+            # ── Stage 2: hard filter ──────────────────────────────
+            yield _emit({"type": "stage", "step": 2, "label": "Hard filter",
+                         "total": len(pre_candidates)})
 
-    results = []
-    for _, row in top_df.iterrows():
-        cid = str(row["candidate_id"])
-        raw = lookup.get(cid) or {}
-        profile  = raw.get("profile", {})
-        rs       = raw.get("redrob_signals", {})
-        skills   = raw.get("skills", [])
-        edu      = raw.get("education", [])
-        career   = raw.get("career_history", [])
-
-        # Top skills sorted by proficiency tier then endorsements
-        PROF_ORDER = {"expert": 4, "advanced": 3, "intermediate": 2, "beginner": 1}
-        top_skills = sorted(
-            [s for s in skills if s.get("name")],
-            key=lambda s: (PROF_ORDER.get(s.get("proficiency", ""), 0), s.get("endorsements", 0)),
-            reverse=True,
-        )[:8]
-
-        sal = rs.get("expected_salary_range_inr_lpa", {})
-
-        results.append({
-            # ── Identity ──────────────────────────────────────────
-            "rank":               int(row["rank"]),
-            "candidate_id":       cid,
-            "name":               profile.get("anonymized_name", ""),
-            "headline":           profile.get("headline", ""),
-            "summary":            profile.get("summary", ""),
-            "title":              str(row.get("title", "")),
-            "company":            str(row.get("company", "")),
-            "location":           profile.get("location", ""),
-            "country":            str(row.get("country", "")),
-            "industry":           profile.get("current_industry", ""),
-            "company_size":       profile.get("current_company_size", ""),
-            "yoe":                round(float(row.get("yoe", 0)), 1),
-            # ── Scores ────────────────────────────────────────────
-            "score":              round(float(row.get("score", 0)), 1),
-            "skill_score":        round(float(row.get("skill_score", 0)), 1),
-            "skill_depth_score":  round(float(row.get("skill_depth_score", 0)), 1),
-            "experience_score":   round(float(row.get("experience_score", 0)), 1),
-            "domain_score":       round(float(row.get("domain_score", 0)), 1),
-            "trajectory_score":   round(float(row.get("trajectory_score", 0)), 1),
-            "quality_score":      round(float(row.get("quality_score", 0)), 1),
-            "demand_score":       round(float(row.get("demand_score", 0)), 1),
-            "behavioral_score":   round(float(row.get("behavioral_score", 0)), 1),
-            # ── Availability ──────────────────────────────────────
-            "notice_days":        int(row.get("notice_days", 60)),
-            "open_to_work":       bool(row.get("open_to_work", False)),
-            "work_mode":          rs.get("preferred_work_mode", ""),
-            "willing_to_relocate": bool(rs.get("willing_to_relocate", False)),
-            "salary_min":         float(sal.get("min", 0)),
-            "salary_max":         float(sal.get("max", 0)),
-            # ── Contact signals (no real PII in dataset) ──────────
-            "verified_email":     bool(rs.get("verified_email", False)),
-            "verified_phone":     bool(rs.get("verified_phone", False)),
-            "linkedin_connected": bool(rs.get("linkedin_connected", False)),
-            "github_score":       float(rs.get("github_activity_score", -1)),
-            # ── Profile detail ────────────────────────────────────
-            "top_skills":         top_skills,
-            "education":          edu[:3],
-            "career_history":     career[:5],
-            "n_retrieval_adv":    int(row.get("n_retrieval_adv", 0)),
-            "trajectory_pattern": str(row.get("trajectory_pattern", "flat")),
-            "reasoning":          build_reasoning(row, raw) if raw else "",
-        })
-
-    # ── Persist run ───────────────────────────────────────────
-    run_id = None
-    try:
-        from db.db import is_available, save_ranked_run
-        if is_available():
-            run_id = save_ranked_run(
-                jd_title=req.title,
-                jd_payload=req.model_dump(),
-                results=results,
-                survivors=len(survivors),
-                total_input=total_input,
-                elapsed_seconds=elapsed,
+            survivors, stats = await loop.run_in_executor(
+                None, lambda: batch_filter(pre_candidates)
             )
-    except Exception:
-        pass
+            yield _emit({"type": "filtered", "step": 2,
+                         "passed": stats.passed, "dropped": stats.total - stats.passed})
 
-    return {
-        "run_id":          run_id,
-        "elapsed_seconds": elapsed,
-        "total_input":     total_input,
-        "survivors":       len(survivors),
-        "returned":        len(results),
-        "filter_summary":  str(stats),
-        "results":         results,
-    }
+            # ── Stage 3: score ────────────────────────────────────
+            yield _emit({"type": "stage", "step": 3, "label": "Scoring candidates",
+                         "total": len(survivors)})
+
+            df = await loop.run_in_executor(
+                None,
+                lambda: rank_all(survivors, jd, jd_embedding=None, emb_cache=None, verbose=False),
+            )
+            elapsed = round(time.time() - t0, 1)
+
+            lookup = ({c["candidate_id"]: c for c in pre_candidates}
+                      if _STATE["source"] == "db" else _STATE["lookup"])
+
+            top_n  = min(max(req.top_n, 1), 100)
+            top_df = df.head(top_n).copy().reset_index(drop=True)
+            top_df["rank"] = top_df.index + 1
+            results = _build_results(top_df, lookup)
+
+            # ── Persist (best-effort) ─────────────────────────────
+            try:
+                from db.db import is_available, save_ranked_run
+                if is_available():
+                    await loop.run_in_executor(None, lambda: save_ranked_run(
+                        jd_title=req.title,
+                        jd_payload=req.model_dump(),
+                        results=results,
+                        survivors=len(survivors),
+                        total_input=total_input,
+                        elapsed_seconds=elapsed,
+                    ))
+            except Exception:
+                pass
+
+            yield _emit({"type": "done", "payload": {
+                "elapsed_seconds": elapsed,
+                "total_input":     total_input,
+                "survivors":       len(survivors),
+                "returned":        len(results),
+                "filter_summary":  str(stats),
+                "results":         results,
+            }})
+
+        except Exception as exc:
+            yield _emit({"type": "error", "detail": str(exc)})
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/api/candidates", status_code=201)

@@ -5,13 +5,13 @@ import Chip from '@mui/material/Chip'
 import LinearProgress from '@mui/material/LinearProgress'
 import CandidateCard from './CandidateCard'
 
-const STAGES = [
-  { id: 1, label: 'Hard Filter',      detail: '100,000 candidates' },
-  { id: 2, label: 'Hybrid Scorer',    detail: '8-signal ranking' },
-  { id: 3, label: 'Building Results', detail: 'top 100' },
+const STAGE_DEFS = [
+  { step: 1, label: 'Fetching candidates' },
+  { step: 2, label: 'Hard filter' },
+  { step: 3, label: 'Scoring candidates' },
 ]
 
-export default function ResultsPanel({ results, loading, error, onSelect }) {
+export default function ResultsPanel({ results, loading, error, stage, stageStats, onSelect }) {
   return (
     <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       {/* Header */}
@@ -58,7 +58,7 @@ export default function ResultsPanel({ results, loading, error, onSelect }) {
 
       {/* Body */}
       <Box sx={{ flex: 1, overflowY: 'auto' }}>
-        {loading && <ProgressView />}
+        {loading && <ProgressView stage={stage} stageStats={stageStats} />}
         {!loading && error && (
           <Box sx={{ m: 3 }}>
             <Alert severity="error" sx={{ fontFamily: 'monospace', fontSize: 11 }}>
@@ -77,7 +77,30 @@ export default function ResultsPanel({ results, loading, error, onSelect }) {
   )
 }
 
-function ProgressView() {
+function ProgressView({ stage, stageStats }) {
+  const currentStep = stage?.step ?? 0
+
+  function stageDetail(def) {
+    if (def.step === currentStep) {
+      // active step — show live total if known
+      return stage?.total != null
+        ? `${Number(stage.total).toLocaleString()} candidates`
+        : '…'
+    }
+    if (def.step === 2 && stageStats && currentStep > 2) {
+      // filter is done — show real survivor count
+      return `${Number(stageStats.passed).toLocaleString()} passed`
+    }
+    if (def.step < currentStep) return 'done'
+    return ''
+  }
+
+  function dotColor(step) {
+    if (step < currentStep) return '#10B981'   // completed — green
+    if (step === currentStep) return '#F59E0B' // active — amber
+    return '#30363D'                            // pending
+  }
+
   return (
     <Box sx={{
       flex: 1, display: 'flex', flexDirection: 'column',
@@ -86,35 +109,44 @@ function ProgressView() {
     }}>
       <LinearProgress sx={{ width: '100%', maxWidth: 380 }} color="primary" />
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, width: '100%', maxWidth: 380 }}>
-        {STAGES.map((st, i) => (
-          <Box key={st.id} sx={{
-            display: 'flex', alignItems: 'center', gap: 1.5,
-            p: '10px 14px',
-            border: '1px solid', borderColor: i === 0 ? 'primary.main' : 'divider',
-            bgcolor: 'background.paper',
-            opacity: i === 0 ? 1 : 0.4,
-          }}>
-            <Box sx={{
-              width: 8, height: 8, borderRadius: '50%',
-              bgcolor: i === 0 ? 'primary.main' : 'text.disabled',
-              flexShrink: 0,
-              ...(i === 0 && {
-                animation: 'pulse 1s infinite',
-                '@keyframes pulse': { '0%,100%': { opacity: 0.4 }, '50%': { opacity: 1 } },
-              }),
-            }} />
-            <Typography sx={{ fontSize: 12, fontWeight: 500, flex: 1,
-              color: i === 0 ? 'text.primary' : 'text.secondary' }}>
-              {st.label}
-            </Typography>
-            <Typography sx={{ fontFamily: 'monospace', fontSize: 10, color: 'text.disabled' }}>
-              {st.detail}
-            </Typography>
-          </Box>
-        ))}
+        {STAGE_DEFS.map((def) => {
+          const isActive   = def.step === currentStep
+          const isDone     = def.step < currentStep
+          const isPending  = def.step > currentStep
+          return (
+            <Box key={def.step} sx={{
+              display: 'flex', alignItems: 'center', gap: 1.5,
+              p: '10px 14px',
+              border: '1px solid',
+              borderColor: isActive ? 'primary.main' : isDone ? 'rgba(16,185,129,0.4)' : 'divider',
+              bgcolor: 'background.paper',
+              opacity: isPending ? 0.35 : 1,
+              transition: 'all .2s',
+            }}>
+              <Box sx={{
+                width: 8, height: 8, borderRadius: '50%',
+                bgcolor: dotColor(def.step),
+                flexShrink: 0,
+                ...(isActive && {
+                  animation: 'pulse 1s infinite',
+                  '@keyframes pulse': { '0%,100%': { opacity: 0.4 }, '50%': { opacity: 1 } },
+                }),
+              }} />
+              <Typography sx={{
+                fontSize: 12, fontWeight: 500, flex: 1,
+                color: isPending ? 'text.disabled' : 'text.primary',
+              }}>
+                {isDone ? `✓ ${def.label}` : def.label}
+              </Typography>
+              <Typography sx={{ fontFamily: 'monospace', fontSize: 10, color: isDone ? '#10B981' : 'text.disabled' }}>
+                {stageDetail(def)}
+              </Typography>
+            </Box>
+          )
+        })}
       </Box>
       <Typography sx={{ fontFamily: 'monospace', fontSize: 11, color: 'text.disabled' }}>
-        Scoring survivors…
+        {stage?.label ?? 'Starting…'}
       </Typography>
     </Box>
   )

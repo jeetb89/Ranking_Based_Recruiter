@@ -17,7 +17,7 @@ export default function App() {
   const dispatch = useDispatch()
 
   const health    = useSelector(s => s.health)
-  const { results, loading, error, lastJd, selectedCandidate } = useSelector(s => s.rank)
+  const { results, loading, error, lastJd, stage, stageStats, selectedCandidate } = useSelector(s => s.rank)
   const { page }  = useSelector(s => s.ui)
 
   // Health poll every 8 s
@@ -54,6 +54,8 @@ export default function App() {
               results={results}
               loading={loading}
               error={error}
+              stage={stage}
+              stageStats={stageStats}
               onSelect={c => dispatch(setSelectedCandidate(c))}
             />
           </>
