@@ -69,7 +69,7 @@ export default function ResultsPanel({ results, loading, error, onSelect }) {
         {!loading && !error && !results && <EmptyState />}
         {!loading && !error && results && (
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, p: 3, pb: 5 }}>
-            {results.results.map(c => <CandidateCard key={c.candidate_id} candidate={c} onSelect={onSelect} />)}
+            {(results.results ?? []).map(c => <CandidateCard key={c.candidate_id} candidate={c} onSelect={onSelect} />)}
           </Box>
         )}
       </Box>

@@ -44,15 +44,8 @@ export default function TagInput({ tags, onChange, variant = 'must', placeholder
           {...params}
           placeholder={tags.length ? '' : placeholder}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && e.target.value.trim()) {
-              e.preventDefault()
-              const val = e.target.value.replace(/,/g, '').trim()
-              if (val && !tags.includes(val)) onChange([...tags, val])
-              // clear input via params ref
-              if (params.inputProps.onChange) {
-                params.inputProps.onChange({ target: { value: '' } })
-              }
-            }
+            // Prevent form submission on Enter inside the tag input
+            if (e.key === 'Enter') e.preventDefault()
           }}
           sx={{
             '& .MuiInputBase-root': { flexWrap: 'wrap', gap: 0.5, padding: '6px 8px' },

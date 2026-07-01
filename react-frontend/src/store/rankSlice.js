@@ -27,7 +27,6 @@ const rankSlice = createSlice({
     selectedCandidate: null,
   },
   reducers: {
-    setLastJd:            (state, action) => { state.lastJd            = action.payload },
     setSelectedCandidate: (state, action) => { state.selectedCandidate = action.payload },
     clearSelection:       (state)         => { state.selectedCandidate = null },
   },
@@ -51,5 +50,5 @@ const rankSlice = createSlice({
   },
 })
 
-export const { setLastJd, setSelectedCandidate, clearSelection } = rankSlice.actions
+export const { setSelectedCandidate, clearSelection } = rankSlice.actions
 export default rankSlice.reducer

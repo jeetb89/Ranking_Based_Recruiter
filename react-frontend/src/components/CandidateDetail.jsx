@@ -71,7 +71,7 @@ export default function CandidateDetail({ candidate: c, jd, onBack }) {
     }
     fetchExplanation()
     return () => controller.abort()
-  }, [c.candidate_id])
+  }, [c.candidate_id, jd])
 
   const rankColor = c.rank <= 3 ? '#F59E0B' : c.rank <= 10 ? '#8B949E' : '#484F58'
   const location  = [c.location, c.country].filter(Boolean).join(', ')
@@ -120,7 +120,7 @@ export default function CandidateDetail({ candidate: c, jd, onBack }) {
                 fontFamily: 'monospace', fontSize: 28, fontWeight: 800,
                 color: scoreColor(c.score), lineHeight: 1,
               }}>
-                {c.score.toFixed(1)}
+                {(c.score ?? 0).toFixed(1)}
               </Typography>
             </Box>
 

@@ -78,7 +78,7 @@ export default function CandidateCard({ candidate: c, onSelect }) {
             fontSize: 22, fontWeight: 800, lineHeight: 1,
             color: scoreColor(c.score), fontFamily: 'monospace',
           }}>
-            {c.score.toFixed(1)}
+            {(c.score ?? 0).toFixed(1)}
           </Typography>
           <Typography sx={{ fontSize: 9, color: 'text.disabled', fontFamily: 'monospace', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
             score
